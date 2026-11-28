@@ -297,11 +297,11 @@ def report(config: dict[str, Any] | None = None) -> dict[str, Any]:
     config = config if config is not None else config_paths.tm_config()
     profile = session_profile.effective_settings(config)
     settings = profile["settings"]
-    audit = {"action": "disabled-by-profile"}
+    # Same source of truth as boot step (c6) `auditor_bridge.py --check`: the session profile decides.
+    audit = {"action": "disabled", "reason": "the session profile does not enable audit "
+             "(audit.enabled with a runtime clearance)", "enabled_source": "session_profile"}
     if settings["audit"]["enabled"]:
-        audit_config = auditor_bridge._build_decide_config(config)
-        audit_config["auditor_bridge"] = {**audit_config["auditor_bridge"], "enabled": True}
-        audit = auditor_bridge.decide(audit_config)
+        audit = auditor_bridge.decide(auditor_bridge._build_decide_config(config))
     return {"profile": profile,
             "approval_routing": {"enabled": settings["approval_routing"]["enabled"],
                                  "all_user_approvals_as_tickets": settings["approval_routing"]["all_user_approvals_as_tickets"],

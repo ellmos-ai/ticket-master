@@ -524,7 +524,7 @@ def test_report_reuses_auditor_verdict_only_when_personally_enabled(tmp_path, mo
     profile = _profile(tmp_path / "profile.json", {"audit": {"enabled": True}})
     monkeypatch.setenv("TM_SESSION_PROFILE", str(profile))
     seen = []
-    monkeypatch.setattr(session_boot.auditor_bridge, "_build_decide_config", lambda config: {"auditor_bridge": {"enabled": False}})
+    monkeypatch.setattr(session_boot.auditor_bridge, "_build_decide_config", lambda config: {"auditor_bridge": {"enabled": True}})
     monkeypatch.setattr(session_boot.auditor_bridge, "decide", lambda config: seen.append(config) or {"action": "skip"})
     result = session_boot.report({})
     assert result["audit"]["action"] == "skip"

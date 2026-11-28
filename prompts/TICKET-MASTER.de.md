@@ -604,7 +604,7 @@ besitzt) und den bestehenden Sparmodus-Hook, und kombiniert deren Antworten.
 |---|---|
 | `spawn` | Einen system-auditor-Lauf als **betreuten** Subagenten starten. "Betreuen" heißt: Ergebnis abholen, die neu entstandenen `findings/*.md` sichten, und danach den Bridge-Abgleich (unten) ausführen, damit offene Findings als INBOX-Tickets landen — nicht nur starten und vergessen. |
 | `skip` | Nichts tun. Grund steht in `reason`/`spar_gate` (nichts fällig, oder Sparmodus/Notaus aktiv — ein Audit ist ein Mehr-Agenten-Lauf, genau das, was der Sparmodus stoppen soll). |
-| `disabled` | `auditor_bridge.enabled` ist `false` (Default, konservativ). Einmal sichtbar vermerken, dann weiter — kein Fehler. |
+| `disabled` | Audit ist aus: Mit Sitzungsprofil entscheidet allein dessen effektives `audit.enabled` (Wunsch **und** Freigabe), sonst `auditor_bridge.enabled` (Default `false`, konservativ). Einmal sichtbar vermerken, dann weiter — kein Fehler. |
 | `absent` | `system-auditor` ist auf diesem Host nicht installiert. Einmal sichtbar vermerken, dann weiter — kein Fehler. |
 | `unknown` | Ein nötiges Signal (Sparmodus-Stand, `reports_dir`) war nicht ermittelbar. Sichtbar vermerken; NICHT wie `skip` behandeln — ein unbekannter Zustand ist keine bestätigte Fälligkeits-/Sparmodus-Auskunft. |
 
@@ -698,7 +698,9 @@ nur Datum bleibt die Randstunde unbestimmt. Undatierte Zeilen fehlen; offene Zus
 aktuell rücklesen, Routineerfolge weglassen, Quellenabdeckung und Lesefehler
 nennen.
 
-Bei `audit.enabled` den vorhandenen `auditor_bridge.decide()`-Verdikt verwenden.
+Bei `audit.enabled` den vorhandenen `auditor_bridge.decide()`-Verdikt verwenden. Das ist
+dasselbe Verdikt wie in (c6): beide lesen die Freigabe aus dem Sitzungsprofil
+(`auditor_bridge._bridge_config`), es gibt kein zweites, abweichendes Ergebnis.
 Nur bei `action=spawn` und tatsächlichem Budget, Cooldown, freiem hohen Modell
 und Betreuung einen fälligen Astra-/Opus-5.5-Lauf starten; dessen Rotation
 und Fälligkeit nicht nachrechnen.
