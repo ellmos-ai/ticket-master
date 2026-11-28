@@ -4,6 +4,22 @@ All notable changes to ticket-master are documented here.
 
 ## [Unreleased]
 
+### umbruch: interactive vs automation (T-20261128-991482286, source review A15)
+
+- Prompt (c8) DE/EN: an interactive run executes merge and deploy in the same turn after a publication-linked approval and
+  proves it live; an automation run takes only the slow path (PR, second review or bot merge, live with the next regular
+  deploy run) and never publishes immediately.
+- `session_boot.py --report` returns `umbruch.mode` (`interactive` default; `automation` via `--automation` or
+  `TM_AUTOMATION=1`, unclear values count as automation), a mode-specific `rule` and `gate: false`. Information only:
+  it blocks and publishes nothing. The former `rule` text moved to `umbruch.approval`.
+- The prompt, the report text and the docs now carry the whole rule "publish: interactive immediately, automation slowly":
+  scope (repos whose live state comes from their own deploy step from `main`, e.g. `umbruch-website`), "a merge into `main`
+  counts there as a delayed publication", and "changes that need approval must not sit open as a mergeable PR before the
+  approval; use a branch without a PR or a closed PR". The slow path applies to already approved changes only.
+- The report key `umbruch.rule` now carries the mode-specific text; the former text is `umbruch.approval` (no consumer in
+  the repo, `~/.claude`, `_control-center` or task-master).
+- Tests in `tests/test_umbruch_mode.py` (contract sentences DE/EN, report text, docs).
+
 ### Resolver-only run for old companion attempts (T-20261128-991482286)
 
 - New `python lib/session_boot.py --reconcile-companion` (`companion_dispatch.reconcile_attempts`): runs the automatic
