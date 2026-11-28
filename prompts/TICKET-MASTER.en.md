@@ -581,7 +581,7 @@ combines their answers.
 |---|---|
 | `spawn` | Start a system-auditor run as a **supervised** sub-agent. "Supervised" means: collect the result, review the newly written `findings/*.md`, and then run the bridge sync (below) so open findings land as INBOX tickets — never just fire-and-forget. |
 | `skip` | Do nothing. The reason is in `reason`/`spar_gate` (nothing due, or sparmodus/notaus is active — an audit is a multi-agent run, exactly what sparmodus is meant to stop). |
-| `disabled` | `auditor_bridge.enabled` is `false` (the conservative default). Note it once, visibly, then move on — not an error. |
+| `disabled` | Audit is off: with a session profile only its effective `audit.enabled` decides (wish **and** clearance), otherwise `auditor_bridge.enabled` (default `false`, conservative). Note it once, visibly, then move on — not an error. |
 | `absent` | `system-auditor` is not installed on this host. Note it once, visibly, then move on — not an error. |
 | `unknown` | A needed signal (sparmodus state, `reports_dir`) could not be determined. Note it visibly; do NOT treat it like `skip` — an unknown state is not a confirmed due-ness/sparmodus answer. |
 
@@ -670,7 +670,9 @@ file mtime and dated lines by UTC timestamp. Date-only lines have an uncertain
 boundary hour and undated lines are excluded; check current state before
 reporting and state source coverage and read errors. Omit routine successes.
 
-For `audit.enabled`, use the existing `auditor_bridge.decide()` verdict. Start
+For `audit.enabled`, use the existing `auditor_bridge.decide()` verdict. It is the same verdict
+as in (c6): both read the clearance from the session profile (`auditor_bridge._bridge_config`),
+so there is no second, diverging result. Start
 a due Astra/Opus 5.5 audit only for `action=spawn` and after actual budget,
 cooldown, high-model slot and supervision gates. Do not recreate its clock.
 

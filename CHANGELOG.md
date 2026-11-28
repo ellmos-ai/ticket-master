@@ -4,6 +4,15 @@ All notable changes to ticket-master are documented here.
 
 ## [Unreleased]
 
+### One source of truth for the audit verdict (T-20261128-309481012, source review A10)
+
+- Boot step (c6) `auditor_bridge.py --check` and the session report (c8) used different `enabled` sources
+  (`auditor_bridge.enabled` = disabled vs. forced on = spawn). `auditor_bridge._bridge_config` now takes `enabled` from the
+  session profile's effective `audit.enabled` (wish and runtime clearance; invalid profile = disabled) and only falls back
+  to `auditor_bridge.enabled` when no profile exists. `report()` no longer forces `enabled=True` and returns the same
+  verdict shape (`action: disabled` with a reason instead of `disabled-by-profile`). The `--manual` codeword path is unchanged.
+- Prompts DE/EN (c6, c8) describe the single source.
+
 ### Companion: automatic resolver for unregistered start attempts (T-20261128-309481012)
 
 - `companion_dispatch`: an attempt with no AgentLauncher registry record and no acceptance evidence no longer blocks every
