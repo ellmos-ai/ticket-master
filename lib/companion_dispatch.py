@@ -13,6 +13,7 @@ import json
 import math
 import os
 import re
+import socket
 import stat
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -202,14 +203,29 @@ def _process_state(pid: Any, birth: Any) -> str:
         return "unknown"
 
 
-def _children_scan(dispatch_name: str, work_dir: Any, cwd: Any, since: float) -> str:
+def _is_elevated() -> bool | None:
+    """Whether this process runs with administrator/root rights; None if that cannot be told."""
+    try:
+        if os.name == "nt":
+            import ctypes
+
+            return bool(ctypes.windll.shell32.IsUserAnAdmin())
+        return os.geteuid() == 0
+    except (AttributeError, OSError):
+        return None
+
+
+def _children_scan(dispatch_name: str, work_dir: Any, cwd: Any, since: float,
+                   blind_spot: bool = True) -> str:
     """Look for OS processes of this OS user that belong to one start attempt.
 
     "none" only after a complete, error-free enumeration: no process of the current user carries the dispatch name
     on its command line or runs inside the attempt's work directory.  "live" if one does.  Everything else
     (psutil missing, enumeration or per-process probe errors for our own processes) is "unknown".
     A process created before the attempt (`since`, epoch seconds) cannot be its child and is skipped even if
-    its details are unreadable (elevated processes of the same account).
+    its details are unreadable.  A process whose OWNER is unreadable (protected or elevated) and that was created
+    since the attempt is skipped only if `blind_spot` is False, i.e. the attempt was not elevated or this resolver
+    is; otherwise it could be an elevated child of the same account that we cannot inspect: "unknown".
     """
     try:
         psutil = importlib.import_module("psutil")
@@ -228,7 +244,18 @@ def _children_scan(dispatch_name: str, work_dir: Any, cwd: Any, since: float) ->
             except psutil.NoSuchProcess:
                 continue
             except (psutil.Error, OSError, ValueError):
-                continue  # protected/elevated process: not a child our unprivileged launcher can have made
+                owner = None
+            if owner is None:
+                if not blind_spot:
+                    continue  # cannot be a child of a non-elevated attempt (or we see everything anyway)
+                try:
+                    if process.create_time() >= since - 1.0:
+                        return "unknown"  # young, unreadable owner: might be the elevated child
+                except psutil.NoSuchProcess:
+                    pass
+                except (psutil.Error, OSError, ValueError):
+                    return "unknown"
+                continue
             if owner != me:
                 continue  # another account: not a child of this OS user
             try:
@@ -271,12 +298,26 @@ def _note_attempt(path: Path, **fields: Any) -> None:
         pass
 
 
-def _abandon_attempt(directory: Path, path: Path | None, data: dict[str, Any], now: datetime) -> bool:
+def _append_log_line(path: Path, entry: dict[str, Any]) -> None:
+    """One O_APPEND write of one complete line, flushed to disk before returning."""
+    line = (json.dumps(entry, ensure_ascii=False) + "\n").encode("utf-8")
+    fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+    try:
+        if os.write(fd, line) != len(line):
+            raise OSError("short write to the reconcile log")
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def _abandon_attempt(directory: Path, path: Path | None, data: dict[str, Any], now: datetime,
+                     resolver: dict[str, Any] | None = None) -> bool:
     """Automatic resolver for an attempt that left no registry record and no acceptance evidence.
 
     Frees the slot only when all of these hold: the attempt is older than ABANDON_AFTER, it names its
     own work directory and cwd, and a clean scan finds no live child.  Anything unclear stays blocked.
-    The decision is written into the attempt record and appended to the reconcile log.
+    The log line (who resolved: session, pid, host) is written and synced BEFORE the attempt is marked, so
+    there is never an `abandoned` attempt without a log entry; if either write fails the attempt stays blocked.
     """
     if path is None:
         return False
@@ -286,26 +327,33 @@ def _abandon_attempt(directory: Path, path: Path | None, data: dict[str, Any], n
         return False
     if now - created < ABANDON_AFTER:
         return False
+    # No evidence of the attempt's elevation (older records) counts as elevated.
+    blind_spot = data.get("elevated") is not False and _is_elevated() is not True
     if _children_scan(data["dispatch_name"], data.get("expected_work_dir"),
-                      data.get("expected_cwd"), created.timestamp()) != "none":
+                      data.get("expected_cwd"), created.timestamp(), blind_spot) != "none":
         return False
     stamp = now.isoformat()
     reason = ("no registry record, no acceptance evidence, older than "
               f"{int(ABANDON_AFTER.total_seconds() // 60)} min, clean process scan found no child")
-    _update_attempt(path, status="abandoned", abandoned_at=stamp, abandoned_reason=reason,
-                    previous_status=data.get("status"))
-    with (directory / RECONCILE_LOG).open("a", encoding="utf-8") as log:
-        log.write(json.dumps({"at": stamp, "dispatch_name": data["dispatch_name"],
-                              "session_id": data.get("session_id"), "action": "abandoned",
-                              "previous_status": data.get("status"), "reason": reason},
-                             ensure_ascii=False) + "\n")
+    who = {"session_id": (resolver or {}).get("session_id"), "pid": os.getpid(),
+           "host": socket.gethostname()}
+    try:
+        _append_log_line(directory / RECONCILE_LOG,
+                         {"at": stamp, "dispatch_name": data["dispatch_name"],
+                          "attempt_session_id": data.get("session_id"), "action": "abandoned",
+                          "previous_status": data.get("status"), "reason": reason, "resolved_by": who})
+        _update_attempt(path, status="abandoned", abandoned_at=stamp, abandoned_reason=reason,
+                        previous_status=data.get("status"), abandoned_by=who)
+    except (OSError, ValueError):
+        return False
     return True
 
 
 def _sdk_occupancy(directory: Path, registry_dirs: set[Path],
                    launcher_module: Any, attempts: dict[str, dict[str, Any]],
                    attempt_paths: dict[str, Path] | None = None,
-                   now: datetime | None = None) -> int:
+                   now: datetime | None = None,
+                   resolver: dict[str, Any] | None = None) -> int:
     """Read existing SDK registries and claim ledger under the dispatch lock.
 
     Native chat management cannot see these OS children.  Missing/corrupt
@@ -416,7 +464,7 @@ def _sdk_occupancy(directory: Path, registry_dirs: set[Path],
         elif name in attempts:
             if attempts[name].get("status") == "abandoned":
                 continue
-            if not _abandon_attempt(directory, attempt_paths.get(name), attempts[name], now):
+            if not _abandon_attempt(directory, attempt_paths.get(name), attempts[name], now, resolver):
                 raise ValueError("prior companion start cannot be reconciled")
     return len(live_ids)
 
@@ -523,7 +571,8 @@ def dispatch_companion(session_id: str, admission_file: str | Path, *,
                 registry_dirs.add(default_registry)
         checked_now = datetime.now(timezone.utc)
         sdk_active = _sdk_occupancy(directory, registry_dirs, launcher_module,
-                                    prior_attempts, prior_paths, checked_now)
+                                    prior_attempts, prior_paths, checked_now,
+                                    {"session_id": session_id})
         _validate_admission(admission, claim, profile, provider, model,
                             checked_now, sdk_active=sdk_active)
         launcher = launcher_module.AgentLauncher(Path(registry_dir), work_root)
@@ -534,7 +583,8 @@ def dispatch_companion(session_id: str, admission_file: str | Path, *,
                   "admission_sha256": _digest(admission),
                   "sdk_work_root": str(work_root),
                   "expected_work_dir": str(work_dir), "expected_cwd": str(launch_cwd),
-                  "created_at": datetime.now(timezone.utc).isoformat(), "status": "invoked-unknown"}
+                  "created_at": datetime.now(timezone.utc).isoformat(), "status": "invoked-unknown",
+                  "elevated": _is_elevated()}
         with attempt.open("x", encoding="utf-8") as handle:
             json.dump(record, handle, ensure_ascii=False)
             handle.write("\n")

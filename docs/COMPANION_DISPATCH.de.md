@@ -123,9 +123,17 @@ gemeinsamen Reservation als `abandoned` markiert (Felder `abandoned_at`,
 registriert), (2) er trägt seinen `expected_work_dir` und `expected_cwd`,
 (3) ein vollständiger, fehlerfreier Prozessscan findet keinen Prozess des
 OS-Nutzers, der nach dem Attempt entstanden ist und den Dispatch-Namen in der
-Befehlszeile trägt oder im Arbeitsordner läuft. Lebender, unklarer (psutil
+Befehlszeile trägt oder im Arbeitsordner läuft. Prozesse mit **unlesbarem
+Eigentümer** (geschützt oder erhöht) und Startzeit nach dem Attempt gelten als
+unklar (`unknown`, gesperrt), sobald das Kind erhöht gewesen sein könnte: Der
+Attempt speichert `elevated` (true/false/null); fehlt die Angabe oder ist sie
+true und läuft der Auflöser selbst nicht erhöht, bleibt das ein toter Winkel.
+Ein nicht erhöhter Attempt kann kein erhöhtes Kind haben. Lebender, unklarer (psutil
 fehlt, eigener Prozess unlesbar) oder jüngerer Zustand bleibt gesperrt, es gibt
-nie einen Doppelstart. Ein `abandoned` Attempt gibt den Slot frei, der Claim
+nie einen Doppelstart. Das Protokoll nennt, wer aufgelöst hat (`resolved_by`:
+Session-ID, pid, Host), und wird synchronisiert geschrieben, **bevor** der Attempt
+`abandoned` wird: Es gibt keinen `abandoned`-Attempt ohne Logzeile; scheitert eines
+von beiden, bleibt der Attempt gesperrt. Ein `abandoned` Attempt gibt den Slot frei, der Claim
 selbst wird trotzdem **nicht** erneut gestartet. Der Attempt-Status folgt dem
 Start: `invoked-unknown` → `launcher-raised` | `start-not-certified` |
 `ack-unavailable` | `accepted` | `abandoned`.

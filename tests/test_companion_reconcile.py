@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -167,7 +168,7 @@ def _fake_psutil(monkeypatch, rows, *, me="me", boom_iter=False):
                 return value
             return call
 
-        return SimpleNamespace(username=lambda: user, cmdline=get(command), cwd=get(cwd),
+        return SimpleNamespace(username=get(user), cmdline=get(command), cwd=get(cwd),
                                create_time=get(born))
 
     def iterate():
@@ -223,4 +224,111 @@ def test_scan_skips_unreadable_processes_older_than_the_attempt_only(monkeypatch
     _fake_psutil(monkeypatch, [("me", ["codex", NAME], "C:/x", SINCE - 100)])  # old, even with the name
     assert dispatch._children_scan(NAME, WORK, WORK, SINCE) == "none"
     _fake_psutil(monkeypatch, [("elevated-user-unreadable", _Err("d"), _Err("d"))])
-    assert dispatch._children_scan(NAME, WORK, WORK, SINCE) == "none"  # foreign/unreadable owner
+    assert dispatch._children_scan(NAME, WORK, WORK, SINCE, False) == "none"  # foreign owner
+
+
+YOUNG, OLD = SINCE + 5, SINCE - 100
+
+
+def test_unreadable_owner_young_process_blocks_when_the_child_could_be_elevated(monkeypatch):
+    _fake_psutil(monkeypatch, [(_Err("denied"), _Err("denied"), _Err("denied"), YOUNG)])
+    assert dispatch._children_scan(NAME, WORK, WORK, SINCE, True) == "unknown"
+    assert dispatch._children_scan(NAME, WORK, WORK, SINCE) == "unknown"  # default is the safe one
+    # no blind spot (non-elevated attempt, or an elevated resolver): such a process is skipped
+    assert dispatch._children_scan(NAME, WORK, WORK, SINCE, False) == "none"
+    # created before the attempt: cannot be its child, whatever it is
+    _fake_psutil(monkeypatch, [(_Err("denied"), _Err("denied"), _Err("denied"), OLD)])
+    assert dispatch._children_scan(NAME, WORK, WORK, SINCE, True) == "none"
+    # creation time unreadable on top: unknown
+    _fake_psutil(monkeypatch, [(_Err("denied"), _Err("denied"), _Err("denied"), _Err("denied"))])
+    assert dispatch._children_scan(NAME, WORK, WORK, SINCE, True) == "unknown"
+
+
+@pytest.mark.parametrize("attempt_elevated, resolver_elevated, blind", [
+    (True, False, True),    # elevated child, unprivileged resolver: cannot look inside
+    (None, False, True),    # unknown elevation of the attempt counts as elevated
+    ("absent", False, True),
+    (False, False, False),  # unprivileged attempt cannot have elevated children
+    (True, True, False),    # elevated resolver sees everything
+    (True, None, True),     # resolver's own elevation unknown
+])
+def test_blind_spot_follows_attempt_and_resolver_elevation(
+        tmp_path, monkeypatch, attempt_elevated, resolver_elevated, blind):
+    first, second, calls, config, path, seen = _second(
+        tmp_path, monkeypatch, age=timedelta(minutes=20), scan="none")
+    record = json.loads(path.read_text(encoding="utf-8"))
+    if attempt_elevated != "absent":
+        record["elevated"] = attempt_elevated
+    path.write_text(json.dumps(record), encoding="utf-8")
+    monkeypatch.setattr(dispatch, "_is_elevated", lambda: resolver_elevated)
+    assert _run(tmp_path, second, config)["status"] == "accepted"
+    assert seen[0][4] is blind
+
+
+def test_new_attempt_records_whether_it_was_elevated(tmp_path, monkeypatch):
+    claim, calls, config = _fixture(tmp_path, monkeypatch)
+    monkeypatch.setattr(dispatch, "_is_elevated", lambda: True)
+    monkeypatch.setattr(session_boot, "companion_ack",
+                        lambda *a, **k: {"acceptance_evidence": {"pid": 1}})
+    dispatch.dispatch_companion("test-session", _file(tmp_path, _admission(claim)), config=config)
+    attempt = tmp_path / ".ticket-master-companion" / "test-session.dispatch-attempt"
+    assert json.loads(attempt.read_text(encoding="utf-8"))["elevated"] is True
+
+
+def test_elevated_attempt_with_unreadable_young_process_stays_blocked_end_to_end(tmp_path, monkeypatch):
+    first, calls, config = _fixture(tmp_path, monkeypatch)
+    second = session_boot.companion_claim("next-session", config=config)
+    path = _attempt(tmp_path, first, age=timedelta(minutes=20))
+    record = json.loads(path.read_text(encoding="utf-8"))
+    record["elevated"] = True
+    path.write_text(json.dumps(record), encoding="utf-8")
+    monkeypatch.setattr(dispatch, "_is_elevated", lambda: False)
+    born = datetime.fromisoformat(record["created_at"]).timestamp() + 30
+    _fake_psutil(monkeypatch, [(_Err("denied"), _Err("denied"), _Err("denied"), born)])
+    with pytest.raises(ValueError, match="cannot be reconciled"):
+        _run(tmp_path, second, config)
+    assert json.loads(path.read_text(encoding="utf-8"))["status"] == "invoked-unknown" and calls == []
+    record["elevated"] = False  # same world, non-elevated attempt: resolver fires
+    path.write_text(json.dumps(record), encoding="utf-8")
+    monkeypatch.setattr(session_boot, "companion_ack",
+                        lambda *a, **k: {"acceptance_evidence": {"pid": 43}})
+    assert _run(tmp_path, second, config)["status"] == "accepted"
+    assert json.loads(path.read_text(encoding="utf-8"))["status"] == "abandoned"
+
+
+def test_log_names_who_resolved(tmp_path, monkeypatch):
+    first, second, calls, config, path, _ = _second(
+        tmp_path, monkeypatch, age=timedelta(minutes=20), scan="none")
+    monkeypatch.setattr(dispatch.socket, "gethostname", lambda: "HOST-A")
+    assert _run(tmp_path, second, config)["status"] == "accepted"
+    entry = json.loads((tmp_path / ".ticket-master-companion" / dispatch.RECONCILE_LOG)
+                       .read_text(encoding="utf-8").splitlines()[-1])
+    who = {"session_id": second["session_id"], "pid": os.getpid(), "host": "HOST-A"}
+    assert entry["resolved_by"] == who
+    assert json.loads(path.read_text(encoding="utf-8"))["abandoned_by"] == who
+
+
+def test_log_is_written_before_the_attempt_is_marked(tmp_path, monkeypatch):
+    first, second, calls, config, path, _ = _second(
+        tmp_path, monkeypatch, age=timedelta(minutes=20), scan="none")
+
+    def crash(*args, **kwargs):
+        raise OSError("crash between log and mark")
+
+    monkeypatch.setattr(dispatch, "_update_attempt", crash)
+    with pytest.raises(ValueError, match="cannot be reconciled"):
+        _run(tmp_path, second, config)
+    log = tmp_path / ".ticket-master-companion" / dispatch.RECONCILE_LOG
+    assert log.exists() and json.loads(log.read_text(encoding="utf-8").splitlines()[0])["action"] == "abandoned"
+    assert json.loads(path.read_text(encoding="utf-8"))["status"] == "invoked-unknown"
+    assert calls == []
+
+
+def test_no_abandoned_attempt_without_a_log_entry(tmp_path, monkeypatch):
+    first, second, calls, config, path, _ = _second(
+        tmp_path, monkeypatch, age=timedelta(minutes=20), scan="none")
+    (tmp_path / ".ticket-master-companion" / dispatch.RECONCILE_LOG).mkdir()  # log cannot be opened
+    with pytest.raises(ValueError, match="cannot be reconciled"):
+        _run(tmp_path, second, config)
+    assert json.loads(path.read_text(encoding="utf-8"))["status"] == "invoked-unknown"
+    assert calls == []
