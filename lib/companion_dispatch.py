@@ -20,8 +20,10 @@ from pathlib import Path
 from typing import Any
 
 try:
-    from . import session_boot, session_profile
+    from . import auditor_bridge, config_paths, session_boot, session_profile
 except ImportError:
+    import auditor_bridge
+    import config_paths
     import session_boot
     import session_profile
 
@@ -29,6 +31,13 @@ except ImportError:
 ADMISSION_SCHEMA = "ticket-master.companion-admission.v1"
 ATTEMPT_SCHEMA = "ticket-master.companion-dispatch-attempt.v1"
 MAX_AGE = timedelta(minutes=2)
+# Canonical role matrix (model-strategy `models.local.json`, schema 1.x): the model class of a companion is read
+# from it, never attested by the controlling agent. Path: env > profile `companion.model_matrix` > host-neutral
+# defaults below (deployed copies first, then the OneDrive library).
+MODEL_MATRIX_ENV = "TM_MODEL_MATRIX"
+MODEL_MATRIX_RELATIVE = ("skills", "dev", "model-strategy", "models.local.json")
+MATRIX_PROVIDERS = {"codex": "openai-codex", "claude": "anthropic", "agy": "google-gemini-antigravity"}
+LOW_MEDIUM_TIERS = ("worker", "light_worker")  # Tier 2 and 3 of automation_role_routing
 # An attempt without registry record or acceptance evidence is only reconciled after this period (a start in
 # flight registers within seconds) AND after a clean process scan found no child of that attempt.
 ABANDON_AFTER = timedelta(minutes=15)
@@ -64,12 +73,71 @@ def _evidence(admission: dict[str, Any], key: str, now: datetime) -> dict[str, A
     return row["readback"]
 
 
-def _positive_remainder(value: Any) -> bool:
+def _matrix_candidates(profile: dict[str, Any]) -> list[Path]:
+    home = Path.home()
+    configured = os.environ.get(MODEL_MATRIX_ENV) or (
+        profile.get("settings", {}).get("companion", {}).get("model_matrix"))
+    if configured:
+        resolved = config_paths.resolve_config_path(configured)
+        return [resolved] if resolved else []
+    return [home / ".claude" / "skills" / "model-strategy" / "models.local.json",
+            home / ".codex" / "skills" / "model-strategy" / "models.local.json",
+            home / "OneDrive" / ".TOPICS" / ".AI" / ".SKILLS" / Path(*MODEL_MATRIX_RELATIVE)]
+
+
+def _matrix_path(profile: dict[str, Any]) -> Path:
+    for candidate in _matrix_candidates(profile):
+        if candidate.is_file():
+            return candidate
+    raise ValueError("companion role matrix unavailable: no models.local.json found "
+                     f"(set {MODEL_MATRIX_ENV} or companion.model_matrix)")
+
+
+def _model_class(provider: str, model: str, profile: dict[str, Any]) -> str:
+    """"low-medium" or "high" for a configured model, from the canonical role matrix; anything unclear raises."""
+    path = _matrix_path(profile)
+    try:
+        matrix = json.loads(path.read_text(encoding="utf-8-sig"))
+    except (OSError, UnicodeError, ValueError) as exc:
+        raise ValueError(f"companion role matrix unavailable: {path}: {exc}") from exc
+    version = matrix.get("schema_version") if isinstance(matrix, dict) else None
+    if not isinstance(version, str) or not version.startswith("1."):
+        raise ValueError(f"companion role matrix schema {version!r} is not supported (need 1.x): {path}")
+    provider_id = MATRIX_PROVIDERS.get(provider)
+    if provider_id is None:
+        raise ValueError(f"companion provider {provider!r} has no role matrix mapping")
+    entry = next((row for row in matrix.get("models", [])
+                  if isinstance(row, dict) and row.get("id") == model and row.get("provider") == provider_id), None)
+    if entry is None:
+        raise ValueError(f"companion model {model!r} is not in the canonical role matrix for {provider_id}")
+    if entry.get("deprecated"):
+        raise ValueError(f"companion model {model!r} is deprecated in the canonical role matrix")
+    tiers = (matrix.get("automation_role_routing") or {}).get("tiers") or {}
+    low, high = set(), set()
+    for tier, spec in tiers.items():
+        listed = ((spec or {}).get("providers") or {}).get(provider_id) or {}
+        if isinstance(listed.get("model_id"), str):
+            (low if tier in LOW_MEDIUM_TIERS else high).add(listed["model_id"])
+    if model in high:
+        return "high"  # also when it is listed in a low tier: the stricter class wins
+    if model in low:
+        return "low-medium"
+    raise ValueError(f"companion model {model!r} is in no tier of the canonical role matrix")
+
+
+def _quota_floor(config: dict[str, Any] | None) -> float:
+    """Remaining percent that must be exceeded: the audit gate's sparmodus threshold, from the same loader."""
+    thresholds = auditor_bridge._load_thresholds(
+        (config or {}).get("thresholds_path") or str(auditor_bridge.DEFAULT_THRESHOLDS_CONFIG_PATH))
+    return 100.0 - float(thresholds["sparmodus_used_pct"])
+
+
+def _positive_remainder(value: Any, floor: float = 0.0) -> bool:
     return (not isinstance(value, bool) and isinstance(value, (int, float))
-            and math.isfinite(value) and 0 < value <= 100)
+            and math.isfinite(value) and floor < value <= 100)
 
 
-def _quota_has_budget(quota: dict[str, Any]) -> bool:
+def _quota_has_budget(quota: dict[str, Any], floor: float = 0.0) -> bool:
     """Every reported provider window is a limit, not an alternative budget."""
     values = []
     if "remaining_percent" in quota:
@@ -82,12 +150,12 @@ def _quota_has_budget(quota: dict[str, Any]) -> bool:
             if not isinstance(window, dict) or "remaining_percent" not in window:
                 return False
             values.append(window["remaining_percent"])
-    return bool(values) and all(_positive_remainder(value) for value in values)
+    return bool(values) and all(_positive_remainder(value, floor) for value in values)
 
 
 def _validate_admission(admission: Any, claim: dict[str, Any], profile: dict[str, Any],
                         provider: str, model: str, now: datetime,
-                        sdk_active: int = 0) -> None:
+                        sdk_active: int = 0, quota_floor: float = 0.0) -> None:
     if not isinstance(admission, dict) or admission.get("schema") != ADMISSION_SCHEMA:
         raise ValueError("companion admission schema missing")
     for key in ("session_id", "claim_id", "role"):
@@ -95,8 +163,12 @@ def _validate_admission(admission: Any, claim: dict[str, Any], profile: dict[str
             raise ValueError(f"companion admission {key} differs from claim")
     if admission.get("provider") != provider or admission.get("model") != model:
         raise ValueError("companion admission differs from configured provider/model")
-    if admission.get("model_class") != "low-medium":
-        raise ValueError("companion model class is not attested as low/medium")
+    derived = _model_class(provider, model, profile)
+    if derived != "low-medium":
+        raise ValueError(f"companion model {model!r} is class {derived!r}, not low-medium "
+                         "(canonical role matrix)")
+    if admission.get("model_class") not in (None, derived):
+        raise ValueError("companion admission model_class differs from the canonical role matrix")
     issued = _stamp(admission.get("issued_at"), "admission.issued_at")
     expires = _stamp(admission.get("expires_at"), "admission.expires_at")
     if issued > now or expires <= now or expires - issued > MAX_AGE:
@@ -144,8 +216,9 @@ def _validate_admission(admission: Any, claim: dict[str, Any], profile: dict[str
     quota_checked = _stamp(quota.get("checked_at"), "quota.readback.checked_at")
     if quota_checked > now or now - quota_checked > MAX_AGE:
         raise ValueError("provider quota measurement is stale")
-    if not _quota_has_budget(quota):
-        raise ValueError("provider quota has no positive measured remainder")
+    if not _quota_has_budget(quota, quota_floor):
+        raise ValueError("provider quota has no positive measured remainder above the sparmodus floor "
+                         f"of {quota_floor:g}%")
     gate = admission.get("task_gate")
     if not isinstance(gate, dict) or (
             gate.get("status") != "ready" or gate.get("role") != claim["role"]
@@ -179,6 +252,14 @@ def _runtime() -> tuple[Any, Any, Any, Any, Any]:
                 importlib.import_module("filelock"))
     except ImportError as exc:
         raise ValueError("optional TASKPLAN/AgentLauncher runtime unavailable") from exc
+
+
+def _sdk_modules() -> tuple[Any, Any]:
+    """AgentLauncher and filelock only: the resolver-only run needs no TASKPLAN."""
+    try:
+        return importlib.import_module("agent_launcher"), importlib.import_module("filelock")
+    except ImportError as exc:
+        raise ValueError("optional AgentLauncher runtime unavailable") from exc
 
 
 def _process_state(pid: Any, birth: Any) -> str:
@@ -353,13 +434,15 @@ def _sdk_occupancy(directory: Path, registry_dirs: set[Path],
                    launcher_module: Any, attempts: dict[str, dict[str, Any]],
                    attempt_paths: dict[str, Path] | None = None,
                    now: datetime | None = None,
-                   resolver: dict[str, Any] | None = None) -> int:
+                   resolver: dict[str, Any] | None = None,
+                   outcomes: "list[dict[str, Any]] | None" = None) -> int:
     """Read existing SDK registries and claim ledger under the dispatch lock.
 
     Native chat management cannot see these OS children.  Missing/corrupt
     records and ambiguous attempts fail closed; no registry is modified.
     An attempt without any record is resolved automatically by `_abandon_attempt` once it is
-    provably dead; an `abandoned` attempt no longer blocks.
+    provably dead; an `abandoned` attempt no longer blocks.  With `outcomes` (resolver-only run) an
+    unresolvable attempt is reported instead of raising, so one blocked attempt cannot hide the others.
     """
     now = now or datetime.now(timezone.utc)
     attempt_paths = attempt_paths or {}
@@ -464,9 +547,79 @@ def _sdk_occupancy(directory: Path, registry_dirs: set[Path],
         elif name in attempts:
             if attempts[name].get("status") == "abandoned":
                 continue
-            if not _abandon_attempt(directory, attempt_paths.get(name), attempts[name], now, resolver):
+            if _abandon_attempt(directory, attempt_paths.get(name), attempts[name], now, resolver):
+                if outcomes is not None:
+                    outcomes.append({"dispatch_name": name, "outcome": "abandoned"})
+            elif outcomes is not None:
+                hint = ("no verdict possible: run once from an elevated session "
+                        "(administrator/root) or wait for the attempt to age"
+                        if attempts[name].get("elevated") is not False and _is_elevated() is not True
+                        else "not provably dead (live, unknown, too recent or no own paths)")
+                outcomes.append({"dispatch_name": name, "outcome": "blocked",
+                                 "status": attempts[name].get("status"), "hint": hint})
+            else:
                 raise ValueError("prior companion start cannot be reconciled")
     return len(live_ids)
+
+
+def reconcile_attempts(*, config: dict[str, Any] | None = None,
+                       now: datetime | None = None) -> dict[str, Any]:
+    """Resolver-only run: abandon provably dead unregistered attempts; never starts anything.
+
+    Same rules and same log as the automatic resolver in `dispatch_companion` (age, own paths, clean scan,
+    elevation blind spot); it only reads the claim ledger and the registries and writes the reconcile log
+    and the attempt record of attempts it can prove dead.  No admission, no TASKPLAN, no AgentLauncher start.
+    """
+    now = now or datetime.now(timezone.utc)
+    dispatch_config = dict(config or {})
+    profile = session_profile.effective_settings(dispatch_config)
+    if not profile["settings"]["companion"]["enabled"]:
+        return {"status": "disabled"}
+    session_boot._sdk_work_root(dispatch_config)  # validates the SDK work root like a dispatch does
+    directory = session_boot._ledger_dir(profile, dispatch_config)
+    launcher_module, filelock_module = _sdk_modules()
+    registry_dir = dispatch_config.get("agent_launcher_registry_dir")
+    if registry_dir is None:
+        registry_dir = Path.home() / ".agent-launcher" / "registry"
+    elif not isinstance(registry_dir, str) or not registry_dir:
+        raise ValueError("invalid agent-launcher registry directory")
+    registry_dirs = {Path(registry_dir)}
+    default_registry = Path.home() / ".agent-launcher" / "registry"
+    if default_registry != Path(registry_dir):
+        try:
+            default_mode = default_registry.stat().st_mode
+        except FileNotFoundError:
+            pass
+        except OSError as exc:
+            raise ValueError("default companion registry is unreadable") from exc
+        else:
+            if not stat.S_ISDIR(default_mode):
+                raise ValueError("default companion registry is not a directory")
+            registry_dirs.add(default_registry)
+    global_lock = filelock_module.FileLock(str(directory / ".companion-dispatch.lock"))
+    try:
+        global_lock.acquire(timeout=0)
+    except Exception as exc:
+        raise ValueError("companion dispatch reservation unavailable") from exc
+    try:
+        attempts: dict[str, dict[str, Any]] = {}
+        paths: dict[str, Path] = {}
+        for prior in directory.glob("*.dispatch-attempt"):
+            data = json.loads(prior.read_text(encoding="utf-8"))
+            if (not isinstance(data, dict) or data.get("schema") != ATTEMPT_SCHEMA
+                    or not isinstance(data.get("dispatch_name"), str)
+                    or data["dispatch_name"] in attempts):
+                raise ValueError("prior companion attempt is invalid")
+            attempts[data["dispatch_name"]] = data
+            paths[data["dispatch_name"]] = prior
+        outcomes: list[dict[str, Any]] = []
+        _sdk_occupancy(directory, registry_dirs, launcher_module, attempts, paths, now,
+                       {"session_id": "reconcile-only"}, outcomes)
+    finally:
+        global_lock.release()
+    return {"status": "reconciled", "started": False, "elevated": _is_elevated(),
+            "abandoned": [row for row in outcomes if row["outcome"] == "abandoned"],
+            "blocked": [row for row in outcomes if row["outcome"] == "blocked"]}
 
 
 def dispatch_companion(session_id: str, admission_file: str | Path, *,
@@ -519,7 +672,8 @@ def dispatch_companion(session_id: str, admission_file: str | Path, *,
         raise ValueError("canonical TASKPLAN role prompt is not a path")
     if not prompt.is_file() or not prompt.read_text(encoding="utf-8").strip():
         raise ValueError("canonical TASKPLAN role prompt unavailable")
-    _validate_admission(admission, claim, profile, provider, model, now)
+    quota_floor = _quota_floor(dispatch_config)
+    _validate_admission(admission, claim, profile, provider, model, now, quota_floor=quota_floor)
     registry_dir = dispatch_config.get("agent_launcher_registry_dir")
     if registry_dir is None:
         registry_dir = Path.home() / ".agent-launcher" / "registry"
@@ -574,7 +728,7 @@ def dispatch_companion(session_id: str, admission_file: str | Path, *,
                                     prior_attempts, prior_paths, checked_now,
                                     {"session_id": session_id})
         _validate_admission(admission, claim, profile, provider, model,
-                            checked_now, sdk_active=sdk_active)
+                            checked_now, sdk_active=sdk_active, quota_floor=quota_floor)
         launcher = launcher_module.AgentLauncher(Path(registry_dir), work_root)
         work_dir, launch_cwd = session_boot._sdk_start_paths(
             work_root, claim["dispatch_name"], launcher)

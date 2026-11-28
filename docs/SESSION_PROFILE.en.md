@@ -42,6 +42,8 @@ Example: clear the three read-only areas and keep the rest blocked.
   - `umbruch`: the publication rule lives in the prompt; since A15 `session_boot.py --report` also names
     `umbruch.mode` (`interactive`/`automation`, `--automation` or `TM_AUTOMATION=1`) as information only, which blocks
     nothing. `umbruch` stays blocked per area until this path has had its second review.
+- Optional `settings.companion.model_matrix` (path string): location of the role matrix `models.local.json` used to
+  derive the companion's model class (see `COMPANION_DISPATCH.en.md`); `TM_MODEL_MATRIX` takes precedence.
 - `active_areas` alone never enables an area the profile did not request.
 - The effective state (`session_profile.effective_settings()`, `session_boot.py --report`) reports `active_areas` next
   to `requested` and `settings`.

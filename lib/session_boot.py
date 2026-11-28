@@ -631,6 +631,8 @@ def _cli() -> int:
     group.add_argument("--ack-companion", metavar="SESSION_ID")
     group.add_argument("--dispatch-companion", metavar="SESSION_ID",
                        help="attempt a claim-bound AgentLauncher SDK child after a fresh admission")
+    group.add_argument("--reconcile-companion", action="store_true",
+                       help="resolve provably dead unregistered start attempts; never starts a companion")
     group.add_argument("--route-evidence", metavar="JSON_FILE",
                        help="classify current approval evidence without changing a ticket")
     group.add_argument("--plan-approval-ticket", metavar="JSON_FILE",
@@ -658,6 +660,12 @@ def _cli() -> int:
             if not isinstance(evidence, dict):
                 raise ValueError("approval evidence must be a JSON object")
             result = approval_ticket_plan(evidence, args.tickets_dir)
+        elif args.reconcile_companion:
+            try:
+                from . import companion_dispatch
+            except ImportError:
+                import companion_dispatch
+            result = companion_dispatch.reconcile_attempts(config=config)
         elif args.claim_companion:
             result = companion_claim(args.claim_companion, config=config)
         elif args.dispatch_companion:

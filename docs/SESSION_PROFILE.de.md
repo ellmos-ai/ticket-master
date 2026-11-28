@@ -44,6 +44,8 @@ Beispiel: Die drei lesenden Bereiche freigeben, den Rest gesperrt lassen.
   - `umbruch`: Veröffentlichungsregel steht im Prompt; `session_boot.py --report` nennt seit A15 zusätzlich
     `umbruch.mode` (`interactive`/`automation`, `--automation` oder `TM_AUTOMATION=1`) als reine Auskunft, die nichts
     sperrt. Per Bereich bleibt `umbruch` bis zur Zweitprüfung dieses Wegs gesperrt.
+- Optionales Feld `settings.companion.model_matrix` (Pfadzeichenkette): Ort der Rollen-Matrix `models.local.json`
+  für die abgeleitete Modellklasse des Companions (siehe `COMPANION_DISPATCH.de.md`); `TM_MODEL_MATRIX` hat Vorrang.
 - `active_areas` allein schaltet nichts ein, was das Profil nicht ohnehin wünscht.
 - Der effektive Stand (`session_profile.effective_settings()`, `session_boot.py --report`) nennt `active_areas`
   zusätzlich zu `requested` und `settings`.

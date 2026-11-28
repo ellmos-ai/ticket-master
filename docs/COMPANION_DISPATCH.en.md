@@ -13,6 +13,15 @@ rules that operators and agents need most; on any difference the German text win
   runtime, the configured model, a free slot or a measured quota readback is missing, nothing is acknowledged and
   nothing is started (prompt step (c8)). The rule covers the **automatic** role companion only; an explicit user
   `spawn` from the role menu and the ticket-series companion pattern are not affected.
+- **Model class is derived, not attested.** The companion's model must be `low-medium` according to the canonical role
+  matrix `models.local.json` (model-strategy, schema 1.x): only a model listed in tier `worker` or `light_worker` of
+  `automation_role_routing` qualifies (a model that is also in a higher tier counts as `high`). Unknown or deprecated
+  model, model without a tier, wrong schema, missing or unreadable file all stop before the attempt; an admission
+  `model_class` must not contradict the derivation. Path: `TM_MODEL_MATRIX`, else `settings.companion.model_matrix`, else
+  the first existing of `~/.claude/skills/model-strategy/`, `~/.codex/skills/model-strategy/`, the OneDrive library
+  (`.TOPICS/.AI/.SKILLS/skills/dev/model-strategy/`), each `models.local.json`.
+- **Quota floor.** The measured remaining quota of every window must exceed `100 - sparmodus_used_pct` percent (default
+  80, so more than 20 %), read by the same loader and thresholds file as the audit gate; at or below it nothing starts.
 - Only the native `companion_ack` verifier turns a start into `accepted`; a launcher exit code or free text does not.
   On `pending-reconcile` inspect the attempt and the registry process; never start the same claim again.
 
@@ -31,5 +40,8 @@ restarted.
 
 Attempts from before the `elevated` field (or with `elevated: null`) count as elevated. A non-elevated resolver cannot
 rule out an elevated child of the same account whose owner it cannot read, so it leaves the attempt blocked. **Way out:**
-run the dispatch once from an elevated session (administrator/root); an elevated resolver sees every process and can
-resolve the attempt after a clean scan. Editing or deleting the attempt by hand is not a way out (no evidence, no log line).
+from an elevated session (administrator/root) run the **resolver-only** command
+`python -X utf8 lib/session_boot.py --reconcile-companion`. It never starts a companion (no admission, no TASKPLAN, no
+`AgentLauncher.start`), applies the same rules and log as the automatic resolver and reports `abandoned` or `blocked`
+(with a hint) per attempt. An elevated resolver sees every process and can resolve the attempt after a clean scan. An
+elevated **dispatch** is neither needed nor wanted for this: with passing gates it would start an elevated companion. Editing or deleting the attempt by hand is not a way out (no evidence, no log line).

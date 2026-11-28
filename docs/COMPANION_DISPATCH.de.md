@@ -58,7 +58,7 @@ bezeugt den aktuellen Management-, Aufgaben-, Lock- und Quotenstand.
    werden; sie werden nicht still als freie Kapazität übergangen.
 2. Der Steueragent schreibt einen **privaten** Admission-Beleg. Schema:
    `ticket-master.companion-admission.v1`; Felder `session_id`, `claim_id`,
-   `role`, `provider`, `model`, `model_class: low-medium`, `issued_at`,
+   `role`, `provider`, `model`, optional `model_class`, `issued_at`,
    `expires_at`, `management`, `agent_classes`, `slot`, `quota`, `task_gate`.
    Zeitstempel sind UTC und höchstens zwei Minuten gültig.
 3. `management` enthält `source: collaboration.list_agents`, `checked_at`,
@@ -67,15 +67,32 @@ bezeugt den aktuellen Management-, Aufgaben-, Lock- und Quotenstand.
    `sha256`. `agent_classes` klassifiziert **jeden** gelesenen Agenten als
    `low-medium`, `high` oder `other`; unbekannte Status werden abgelehnt.
    `slot.limit` ist eine positive Ganzzahl bis zur persönlichen Obergrenze.
-   Eine Klassifikation ist eine ausdrückliche Steueragenten-Attestation, keine
-   aus Namen erratene Modellklasse.
+   Die Klassifikation der **nativen Agenten** ist eine ausdrückliche
+   Steueragenten-Attestation, keine aus Namen erratene Klasse.
+   **Die Modellklasse des Companions wird nicht attestiert**, sondern aus der
+   kanonischen Rollen-Matrix `models.local.json` (model-strategy, Schema 1.x)
+   abgeleitet: `low-medium` nur, wenn das konfigurierte Modell des Providers in
+   Tier `worker` oder `light_worker` von `automation_role_routing` steht; in
+   einem höheren Tier (auch zusätzlich) gilt `high`. Unbekannte Modell-ID,
+   veraltetes Modell, Modell ohne Tier, fehlendes Schema 1.x, fehlende oder
+   unlesbare Datei: Abbruch vor dem Attempt. Ein im Beleg mitgeliefertes
+   `model_class` darf der Ableitung nicht widersprechen. Pfad der Matrix:
+   Umgebungsvariable `TM_MODEL_MATRIX`, sonst Profilfeld
+   `settings.companion.model_matrix`, sonst (hostneutral) der erste vorhandene von
+   `~/.claude/skills/model-strategy/models.local.json`,
+   `~/.codex/skills/model-strategy/models.local.json`,
+   `~/OneDrive/.TOPICS/.AI/.SKILLS/skills/dev/model-strategy/models.local.json`.
 4. `quota` enthält den geprüften `provider`, `checked_at`, ein natives
    `readback` mit `status: OK`, eigenem `checked_at` und positiv gemessenem
    `remaining_percent` oder `windows.<fenster>.remaining_percent` sowie
    `sha256`. **Alle** gelieferten Werte desselben Providerbelegs sind
    wirksame Grenzen: der kleinste gemessene Rest ist maßgeblich; null,
-   fehlende oder ungültige Fenster sperren den Start. `status: OK` allein
-   belegt kein Budget. Ist ein solcher Readback für den Anbieter nicht erhältlich,
+   fehlende oder ungültige Fenster sperren den Start. Zusätzlich gilt die
+   **Sparschwelle** des Audit-Gates: Dieselben Werte (`sparmodus_used_pct`,
+   Standard 80, aus derselben Schwellen-Datei `token_budget_config.json` bzw.
+   `thresholds_path`) bedeuten hier, dass der Rest **mehr als 100 − Schwelle**
+   Prozent betragen muss (Standard: über 20 %); bei oder unter der Schwelle gibt
+   es keinen Start. `status: OK` allein belegt kein Budget. Ist ein solcher Readback für den Anbieter nicht erhältlich,
    bleibt der Start offen. Beide SHA-256-Werte sind die Hex-Digests von
    `json.dumps(readback, sort_keys=True, separators=(",", ":"),
    ensure_ascii=True).encode("utf-8")`.
@@ -141,9 +158,15 @@ Start: `invoked-unknown` → `launcher-raised` | `start-not-certified` |
 **Altattempts ohne `elevated`-Feld.** Attempts aus der Zeit vor dem Feld (oder mit
 `elevated: null`) zählen als „erhöht“. Ein nicht erhöhter Auflöserlauf kann dann
 nicht ausschließen, dass ein erhöhtes Kind des Kontos mit unlesbarem Eigentümer
-läuft, und lässt den Attempt gesperrt. **Ausweg:** Den Dispatch einmal aus einer
-erhöhten Sitzung (Administrator/root) laufen lassen; ein erhöhter Auflöser sieht
-alle Prozesse und kann den Attempt bei sauberem Scan auflösen. Den Attempt von
+läuft, und lässt den Attempt gesperrt. **Ausweg:** Aus einer erhöhten Sitzung
+(Administrator/root) den **reinen Auflöserlauf** starten:
+`python -X utf8 lib/session_boot.py --reconcile-companion`. Er startet nie einen
+Companion (kein Admission-Beleg, kein TASKPLAN, kein `AgentLauncher.start`), wendet
+dieselben Regeln und dasselbe Log an wie der automatische Auflöser und meldet je
+Attempt `abandoned` oder `blocked` (mit Hinweis). Ein erhöhter Auflöser sieht alle
+Prozesse und kann den Attempt bei sauberem Scan auflösen. Ein erhöhter
+**Dispatch** ist dafür nicht nötig und nicht gewünscht: Er würde bei bestandenen
+Gates einen erhöhten Companion starten. Den Attempt von
 Hand zu editieren oder zu löschen ist kein Ausweg (kein Beleg, keine Logzeile).
 
 **Kein Start ohne Claim.** Weder der SDK-Pfad noch ein nativer Agent-Spawn darf
