@@ -181,6 +181,14 @@ def _runtime() -> tuple[Any, Any, Any, Any, Any]:
         raise ValueError("optional TASKPLAN/AgentLauncher runtime unavailable") from exc
 
 
+def _sdk_modules() -> tuple[Any, Any]:
+    """AgentLauncher and filelock only: the resolver-only run needs no TASKPLAN."""
+    try:
+        return importlib.import_module("agent_launcher"), importlib.import_module("filelock")
+    except ImportError as exc:
+        raise ValueError("optional AgentLauncher runtime unavailable") from exc
+
+
 def _process_state(pid: Any, birth: Any) -> str:
     """Only a measured missing/reused PID proves that a prior child ended."""
     if (type(pid) is not int or pid <= 0 or isinstance(birth, bool)
@@ -353,13 +361,15 @@ def _sdk_occupancy(directory: Path, registry_dirs: set[Path],
                    launcher_module: Any, attempts: dict[str, dict[str, Any]],
                    attempt_paths: dict[str, Path] | None = None,
                    now: datetime | None = None,
-                   resolver: dict[str, Any] | None = None) -> int:
+                   resolver: dict[str, Any] | None = None,
+                   outcomes: "list[dict[str, Any]] | None" = None) -> int:
     """Read existing SDK registries and claim ledger under the dispatch lock.
 
     Native chat management cannot see these OS children.  Missing/corrupt
     records and ambiguous attempts fail closed; no registry is modified.
     An attempt without any record is resolved automatically by `_abandon_attempt` once it is
-    provably dead; an `abandoned` attempt no longer blocks.
+    provably dead; an `abandoned` attempt no longer blocks.  With `outcomes` (resolver-only run) an
+    unresolvable attempt is reported instead of raising, so one blocked attempt cannot hide the others.
     """
     now = now or datetime.now(timezone.utc)
     attempt_paths = attempt_paths or {}
@@ -464,9 +474,79 @@ def _sdk_occupancy(directory: Path, registry_dirs: set[Path],
         elif name in attempts:
             if attempts[name].get("status") == "abandoned":
                 continue
-            if not _abandon_attempt(directory, attempt_paths.get(name), attempts[name], now, resolver):
+            if _abandon_attempt(directory, attempt_paths.get(name), attempts[name], now, resolver):
+                if outcomes is not None:
+                    outcomes.append({"dispatch_name": name, "outcome": "abandoned"})
+            elif outcomes is not None:
+                hint = ("no verdict possible: run once from an elevated session "
+                        "(administrator/root) or wait for the attempt to age"
+                        if attempts[name].get("elevated") is not False and _is_elevated() is not True
+                        else "not provably dead (live, unknown, too recent or no own paths)")
+                outcomes.append({"dispatch_name": name, "outcome": "blocked",
+                                 "status": attempts[name].get("status"), "hint": hint})
+            else:
                 raise ValueError("prior companion start cannot be reconciled")
     return len(live_ids)
+
+
+def reconcile_attempts(*, config: dict[str, Any] | None = None,
+                       now: datetime | None = None) -> dict[str, Any]:
+    """Resolver-only run: abandon provably dead unregistered attempts; never starts anything.
+
+    Same rules and same log as the automatic resolver in `dispatch_companion` (age, own paths, clean scan,
+    elevation blind spot); it only reads the claim ledger and the registries and writes the reconcile log
+    and the attempt record of attempts it can prove dead.  No admission, no TASKPLAN, no AgentLauncher start.
+    """
+    now = now or datetime.now(timezone.utc)
+    dispatch_config = dict(config or {})
+    profile = session_profile.effective_settings(dispatch_config)
+    if not profile["settings"]["companion"]["enabled"]:
+        return {"status": "disabled"}
+    session_boot._sdk_work_root(dispatch_config)  # validates the SDK work root like a dispatch does
+    directory = session_boot._ledger_dir(profile, dispatch_config)
+    launcher_module, filelock_module = _sdk_modules()
+    registry_dir = dispatch_config.get("agent_launcher_registry_dir")
+    if registry_dir is None:
+        registry_dir = Path.home() / ".agent-launcher" / "registry"
+    elif not isinstance(registry_dir, str) or not registry_dir:
+        raise ValueError("invalid agent-launcher registry directory")
+    registry_dirs = {Path(registry_dir)}
+    default_registry = Path.home() / ".agent-launcher" / "registry"
+    if default_registry != Path(registry_dir):
+        try:
+            default_mode = default_registry.stat().st_mode
+        except FileNotFoundError:
+            pass
+        except OSError as exc:
+            raise ValueError("default companion registry is unreadable") from exc
+        else:
+            if not stat.S_ISDIR(default_mode):
+                raise ValueError("default companion registry is not a directory")
+            registry_dirs.add(default_registry)
+    global_lock = filelock_module.FileLock(str(directory / ".companion-dispatch.lock"))
+    try:
+        global_lock.acquire(timeout=0)
+    except Exception as exc:
+        raise ValueError("companion dispatch reservation unavailable") from exc
+    try:
+        attempts: dict[str, dict[str, Any]] = {}
+        paths: dict[str, Path] = {}
+        for prior in directory.glob("*.dispatch-attempt"):
+            data = json.loads(prior.read_text(encoding="utf-8"))
+            if (not isinstance(data, dict) or data.get("schema") != ATTEMPT_SCHEMA
+                    or not isinstance(data.get("dispatch_name"), str)
+                    or data["dispatch_name"] in attempts):
+                raise ValueError("prior companion attempt is invalid")
+            attempts[data["dispatch_name"]] = data
+            paths[data["dispatch_name"]] = prior
+        outcomes: list[dict[str, Any]] = []
+        _sdk_occupancy(directory, registry_dirs, launcher_module, attempts, paths, now,
+                       {"session_id": "reconcile-only"}, outcomes)
+    finally:
+        global_lock.release()
+    return {"status": "reconciled", "started": False, "elevated": _is_elevated(),
+            "abandoned": [row for row in outcomes if row["outcome"] == "abandoned"],
+            "blocked": [row for row in outcomes if row["outcome"] == "blocked"]}
 
 
 def dispatch_companion(session_id: str, admission_file: str | Path, *,

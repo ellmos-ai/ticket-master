@@ -31,5 +31,8 @@ restarted.
 
 Attempts from before the `elevated` field (or with `elevated: null`) count as elevated. A non-elevated resolver cannot
 rule out an elevated child of the same account whose owner it cannot read, so it leaves the attempt blocked. **Way out:**
-run the dispatch once from an elevated session (administrator/root); an elevated resolver sees every process and can
-resolve the attempt after a clean scan. Editing or deleting the attempt by hand is not a way out (no evidence, no log line).
+from an elevated session (administrator/root) run the **resolver-only** command
+`python -X utf8 lib/session_boot.py --reconcile-companion`. It never starts a companion (no admission, no TASKPLAN, no
+`AgentLauncher.start`), applies the same rules and log as the automatic resolver and reports `abandoned` or `blocked`
+(with a hint) per attempt. An elevated resolver sees every process and can resolve the attempt after a clean scan. An
+elevated **dispatch** is neither needed nor wanted for this: with passing gates it would start an elevated companion. Editing or deleting the attempt by hand is not a way out (no evidence, no log line).

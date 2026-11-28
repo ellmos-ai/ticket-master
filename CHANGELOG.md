@@ -4,6 +4,16 @@ All notable changes to ticket-master are documented here.
 
 ## [Unreleased]
 
+### Resolver-only run for old companion attempts (T-20261128-991482286)
+
+- New `python lib/session_boot.py --reconcile-companion` (`companion_dispatch.reconcile_attempts`): runs the automatic
+  resolver over all unregistered attempts under the dispatch lock and never starts anything (no admission, no TASKPLAN, no
+  `AgentLauncher.start`). Same rules and log as the resolver inside `dispatch_companion`, so attempts without an
+  `elevated` field are resolved only by an elevated run. Result: `abandoned` / `blocked` per attempt (with hint); one
+  blocked attempt does not hide the others.
+- The documented way out for old attempts is this command instead of an elevated dispatch (which would have started an
+  elevated companion).
+
 ### Prompt rule "no claim, no start, not even natively" and companion doc follow-ups (T-20261128-309481012)
 
 - Prompt step (c8) DE/EN: a companion may only be started after a successful `--claim-companion` for exactly that session
