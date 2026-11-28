@@ -17,6 +17,10 @@ except ImportError:
     import config_paths
 
 PROFILE_ENV = "TM_SESSION_PROFILE"
+AREAS = ("approval_routing", "decision_draw", "attention", "audit", "companion", "umbruch")
+# Areas that `active_areas` may lift out of a global `pending`. The companion starts agents and needs the
+# AgentLauncher, a work root and a TASKPLAN role model; it is only available through the global `active`.
+AREA_ACTIVATABLE = tuple(a for a in AREAS if a != "companion")
 DEFAULT_PROFILE = Path.home() / ".config" / "ticket-master" / "session-profile.json"
 
 
@@ -30,7 +34,8 @@ def load_profile(config: dict[str, Any] | None = None) -> dict[str, Any]:
     try:
         data = json.loads(path.read_text(encoding="utf-8-sig"))
     except FileNotFoundError:
-        return {"source": str(path), "configured": False, "runtime_compatibility": "pending", "settings": {}}
+        return {"source": str(path), "configured": False, "runtime_compatibility": "pending",
+                "active_areas": [], "settings": {}}
     except (OSError, UnicodeError, ValueError) as exc:
         raise ValueError(f"session profile unreadable: {path}: {exc}") from exc
     if not isinstance(data, dict) or data.get("schema") != "ticket-master.session-profile.v1":
@@ -38,7 +43,12 @@ def load_profile(config: dict[str, Any] | None = None) -> dict[str, Any]:
     compatibility = data.get("runtime_compatibility", "pending")
     if compatibility not in {"pending", "active"}:
         raise ValueError(f"invalid runtime_compatibility: {path}")
-    allowed = {"approval_routing", "decision_draw", "attention", "audit", "companion", "umbruch"}
+    allowed = set(AREAS)
+    active_areas = data.get("active_areas", [])
+    if (not isinstance(active_areas, list) or len(set(active_areas)) != len(active_areas)
+            or any(type(x) is not str or x not in AREA_ACTIVATABLE for x in active_areas)):
+        raise ValueError(f"invalid active_areas (list of unique names from {', '.join(AREA_ACTIVATABLE)}; "
+                         f"companion is not activatable per area): {path}")
     settings = data.get("settings")
     if not isinstance(settings, dict) or set(settings) - allowed:
         raise ValueError(f"invalid session profile settings: {path}")
@@ -80,8 +90,8 @@ def load_profile(config: dict[str, Any] | None = None) -> dict[str, Any]:
     if (type(luna_limit) is not int or luna_limit not in {1, 2}
             or type(high_limit) is not int or high_limit != 1):
         raise ValueError("unsupported companion slot ceiling")
-    return {"source": str(path), "configured": True,
-            "runtime_compatibility": compatibility, "settings": settings}
+    return {"source": str(path), "configured": True, "runtime_compatibility": compatibility,
+            "active_areas": active_areas, "settings": settings}
 
 
 def effective_settings(config: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -98,8 +108,10 @@ def effective_settings(config: dict[str, Any] | None = None) -> dict[str, Any]:
     for key, value in requested.items():
         values[key].update(value)
     if loaded["runtime_compatibility"] != "active":
-        for value in values.values():
-            value["enabled"] = False
+        # `pending` disables everything except the areas explicitly named in `active_areas`.
+        for name, value in values.items():
+            if name not in loaded["active_areas"]:
+                value["enabled"] = False
     return {"source": loaded["source"], "configured": loaded["configured"],
             "runtime_compatibility": loaded["runtime_compatibility"],
-            "requested": requested, "settings": values}
+            "active_areas": loaded["active_areas"], "requested": requested, "settings": values}
