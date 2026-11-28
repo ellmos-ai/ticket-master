@@ -4,6 +4,22 @@ All notable changes to ticket-master are documented here.
 
 ## [Unreleased]
 
+### Companion: automatic resolver for unregistered start attempts (T-20261128-309481012)
+
+- `companion_dispatch`: an attempt with no AgentLauncher registry record and no acceptance evidence no longer blocks every
+  later dispatch of the OS user forever (source review A2). Under the dispatch lock it is marked `abandoned` and logged
+  (`.companion-reconcile.log`) only if it is older than 15 minutes, names its work dir/cwd, and a complete process scan
+  finds no live child created since the attempt (command line carries the dispatch name, or cwd inside the work dir).
+  Live, unknown (psutil missing, unreadable own process) or recent state stays blocked: no double start. The claim itself
+  is never restarted.
+- Elevated children: a process with an unreadable owner created since the attempt makes the scan `unknown` unless the
+  attempt was explicitly not elevated (`elevated: false`, recorded at start) or the resolver itself is elevated; records
+  without the field count as elevated.
+- The reconcile log names the resolver (`resolved_by`: session, pid, host) and is written (O_APPEND, fsync) before the
+  attempt is marked `abandoned`; if either write fails the attempt stays blocked.
+- The attempt record now follows the start: `launcher-raised`, `start-not-certified`, `ack-unavailable`, `accepted`.
+- Tests in `tests/test_companion_reconcile.py`.
+
 ### Session profile: per-area activation, secret filter for attention (T-20261128-112752739)
 
 - `session_profile`: optional top-level `active_areas` lifts the global `runtime_compatibility: pending` block for exactly

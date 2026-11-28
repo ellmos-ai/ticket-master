@@ -113,12 +113,38 @@ bezeugt den aktuellen Management-, Aufgaben-, Lock- und Quotenstand.
    `StartResult.ok` plus der **bestehende** `companion_ack`-Registryprüfer
    ergibt `accepted`.
 
+**Automatischer Auflöser für unregistrierte Attempts.** Ein Attempt ohne
+AgentLauncher-Registryeintrag und ohne Annahmebeleg sperrte früher jeden
+späteren Dispatch des OS-Nutzers dauerhaft. Jetzt wird er unter der
+gemeinsamen Reservation als `abandoned` markiert (Felder `abandoned_at`,
+`abandoned_reason`, `previous_status` im Attempt, dazu eine Zeile in
+`.companion-reconcile.log` im Claim-Ledger), wenn **alle** Bedingungen gelten:
+(1) der Attempt ist älter als 15 Minuten (ein Start in Gang hat dann längst
+registriert), (2) er trägt seinen `expected_work_dir` und `expected_cwd`,
+(3) ein vollständiger, fehlerfreier Prozessscan findet keinen Prozess des
+OS-Nutzers, der nach dem Attempt entstanden ist und den Dispatch-Namen in der
+Befehlszeile trägt oder im Arbeitsordner läuft. Prozesse mit **unlesbarem
+Eigentümer** (geschützt oder erhöht) und Startzeit nach dem Attempt gelten als
+unklar (`unknown`, gesperrt), sobald das Kind erhöht gewesen sein könnte: Der
+Attempt speichert `elevated` (true/false/null); fehlt die Angabe oder ist sie
+true und läuft der Auflöser selbst nicht erhöht, bleibt das ein toter Winkel.
+Ein nicht erhöhter Attempt kann kein erhöhtes Kind haben. Lebender, unklarer (psutil
+fehlt, eigener Prozess unlesbar) oder jüngerer Zustand bleibt gesperrt, es gibt
+nie einen Doppelstart. Das Protokoll nennt, wer aufgelöst hat (`resolved_by`:
+Session-ID, pid, Host), und wird synchronisiert geschrieben, **bevor** der Attempt
+`abandoned` wird: Es gibt keinen `abandoned`-Attempt ohne Logzeile; scheitert eines
+von beiden, bleibt der Attempt gesperrt. Ein `abandoned` Attempt gibt den Slot frei, der Claim
+selbst wird trotzdem **nicht** erneut gestartet. Der Attempt-Status folgt dem
+Start: `invoked-unknown` → `launcher-raised` | `start-not-certified` |
+`ack-unavailable` | `accepted` | `abandoned`.
+
 `pending-reconcile` bedeutet: Ein Start könnte stattgefunden haben. Den
 eigenen Attempt, Claim und AgentLauncher-Registry-/Prozessbeleg prüfen; **kein
 zweiter Start desselben Claims**, kein fremder Prozesskill und kein blindes
 Löschen. Bei eindeutig fehlgeschlagenem Vorstart kann die zuständige
 Steuerung einen neuen, dokumentierten Wiederanlauf planen; die Software
-entfernt einen unklaren Attempt nicht automatisch. Ein späterer Admission-
+entfernt einen Attempt nie, löst aber einen **nachweislich toten** automatisch
+auf (nächster Absatz). Ein späterer Admission-
 Beleg muss nach dem vorherigen Startversuch neu gemessen werden. Die
 AgentLauncher-Registry wird unter der gemeinsamen Reservation separat gelesen,
 weil native Chat-Verwaltung SDK-Prozesse nicht zuverlässig enthält. Nur ein
