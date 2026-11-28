@@ -92,4 +92,4 @@ def test_companion_start_requires_a_claim_and_old_attempts_have_a_documented_way
     for name, marker in (("COMPANION_DISPATCH.de.md", "erhöhten Sitzung"),
                          ("COMPANION_DISPATCH.en.md", "elevated session")):
         text = re.sub(r"\s+", " ", (ROOT / "docs" / name).read_text(encoding="utf-8"))
-        assert marker in text and "elevated" in text, name
+        assert marker in text and "elevated" in text and "--reconcile-companion" in text, name

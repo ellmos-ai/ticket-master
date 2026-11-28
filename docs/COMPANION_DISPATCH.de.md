@@ -158,9 +158,15 @@ Start: `invoked-unknown` → `launcher-raised` | `start-not-certified` |
 **Altattempts ohne `elevated`-Feld.** Attempts aus der Zeit vor dem Feld (oder mit
 `elevated: null`) zählen als „erhöht“. Ein nicht erhöhter Auflöserlauf kann dann
 nicht ausschließen, dass ein erhöhtes Kind des Kontos mit unlesbarem Eigentümer
-läuft, und lässt den Attempt gesperrt. **Ausweg:** Den Dispatch einmal aus einer
-erhöhten Sitzung (Administrator/root) laufen lassen; ein erhöhter Auflöser sieht
-alle Prozesse und kann den Attempt bei sauberem Scan auflösen. Den Attempt von
+läuft, und lässt den Attempt gesperrt. **Ausweg:** Aus einer erhöhten Sitzung
+(Administrator/root) den **reinen Auflöserlauf** starten:
+`python -X utf8 lib/session_boot.py --reconcile-companion`. Er startet nie einen
+Companion (kein Admission-Beleg, kein TASKPLAN, kein `AgentLauncher.start`), wendet
+dieselben Regeln und dasselbe Log an wie der automatische Auflöser und meldet je
+Attempt `abandoned` oder `blocked` (mit Hinweis). Ein erhöhter Auflöser sieht alle
+Prozesse und kann den Attempt bei sauberem Scan auflösen. Ein erhöhter
+**Dispatch** ist dafür nicht nötig und nicht gewünscht: Er würde bei bestandenen
+Gates einen erhöhten Companion starten. Den Attempt von
 Hand zu editieren oder zu löschen ist kein Ausweg (kein Beleg, keine Logzeile).
 
 **Kein Start ohne Claim.** Weder der SDK-Pfad noch ein nativer Agent-Spawn darf
