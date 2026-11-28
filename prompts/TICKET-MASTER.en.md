@@ -683,7 +683,11 @@ two), at most one Sol/Astra, and any current session cap. Low/medium describes
 model class, not task difficulty. With an
 authoritative session ID, call `python -X utf8 lib/session_boot.py --claim-companion
 <ID>` after live gates. Reconcile an existing pending claim before any new
-start. Actually dispatch the proposed role with a useful task. For the optional
+start. **No successful claim, no start, not even natively:** only when
+`--claim-companion` returns `pending` for exactly this session ID (new, or
+existing and reconciled) may the companion start; on `disabled`, an error or a
+missing claim neither the SDK route nor a native agent spawn runs. Actually dispatch
+the proposed role with a useful task. For the optional
 AgentLauncher SDK route, collect fresh native management and provider-quota
 readbacks, then prepare a private admission bound to the exact session, claim,
 role, configured TASKPLAN provider/model, classified slot occupancy, and current
@@ -696,7 +700,7 @@ the existing native ACK verifier only after a successful new start. Only its
 and native registry; never start the same claim again. Free text, a launcher
 exit code alone, or a native chat spawn without a readable acceptance record
 remain pending. Missing optional runtime, configured model, available slot or
-measured quota also cannot acknowledge. Supervise the result. If
+measured quota also cannot acknowledge **and must not start**. Supervise the result. If
 gates fail, retain the task for later in the same session.
 The optional manual menu remains available; its Enter default applies when
 this personal automation is off.

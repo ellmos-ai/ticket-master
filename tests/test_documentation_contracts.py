@@ -77,3 +77,16 @@ def test_sequence_gates_follow_the_canonical_prompt_and_result_order():
         assert dispatch < verify < solved, "Result verification must follow delegation"
         assert all("GATE 4" not in label for a, b, label in edges if a == "P0" and b == "Sub")
         assert "(prompts/TICKET-MASTER.de.md)" in text
+
+
+def test_companion_start_requires_a_claim_and_old_attempts_have_a_documented_way_out():
+    de = (ROOT / "prompts/TICKET-MASTER.de.md").read_text(encoding="utf-8")
+    en = (ROOT / "prompts/TICKET-MASTER.en.md").read_text(encoding="utf-8")
+    assert "Ohne\nerfolgreichen Claim kein Start, auch nicht nativ" in de.replace("\r\n", "\n")
+    assert "No successful claim, no start, not even natively" in re.sub(r"\s+", " ", en)
+    assert "nicht quittieren **und nicht starten**" in de
+    assert "must not start" in en
+    for name, marker in (("COMPANION_DISPATCH.de.md", "erhöhten Sitzung"),
+                         ("COMPANION_DISPATCH.en.md", "elevated session")):
+        text = re.sub(r"\s+", " ", (ROOT / "docs" / name).read_text(encoding="utf-8"))
+        assert marker in text and "elevated" in text, name

@@ -712,7 +712,11 @@ Grenze: das persönliche `max_luna` (eins oder zwei) und höchstens ein Sol/Astr
 aktuelle Sitzungsgrenzen zusätzlich beachten. Niedrig/mittel bezeichnet das
 Modell, nicht die Aufgabenschwierigkeit. Mit autoritativer Session-ID
 `python -X utf8 lib/session_boot.py --claim-companion <ID>` exklusiv vormerken.
-Bestehendes `pending` erst klären, keine zweite Instanz starten. Rolle mit
+Bestehendes `pending` erst klären, keine zweite Instanz starten. **Ohne
+erfolgreichen Claim kein Start, auch nicht nativ:** Nur wenn `--claim-companion`
+für genau diese Session-ID ein `pending` (neu oder bestehend und geklärt) liefert,
+darf der Companion gestartet werden; bei `disabled`, Fehler oder fehlendem Claim
+startet weder der SDK-Pfad noch ein nativer Agent-Spawn. Rolle mit
 sinnvollem Auftrag tatsächlich dispatchen. Für den optionalen AgentLauncher-SDK-
 Pfad nach frischem nativen Management- und Quotenreadback einen privaten,
 höchstens zwei Minuten gültigen Admission-Beleg für genau Session, Claim, Rolle,
@@ -728,7 +732,7 @@ Attempt und Registryprozess prüfen; denselben Claim nicht erneut starten.
 Freitext, ein bloßer Launcher-Exitcode oder ein nativer Chat-Spawn ohne
 lesbaren Annahmebeleg bleiben `pending`. Fehlt die optionale Runtime, das
 konfigurierte Modell, ein freier Slot oder ein belastbarer Quotenreadback,
-ebenfalls nicht quittieren. Ergebnis betreuen.
+ebenfalls nicht quittieren **und nicht starten**. Ergebnis betreuen.
 Bei fehlendem Slot/Gate den Rest in derselben Session offen halten. Das
 manuelle Rollenmenü bleibt; sein Enter-Default gilt bei ausgeschalteter
 persönlicher Automatik.

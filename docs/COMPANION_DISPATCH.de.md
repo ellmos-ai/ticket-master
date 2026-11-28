@@ -138,6 +138,19 @@ selbst wird trotzdem **nicht** erneut gestartet. Der Attempt-Status folgt dem
 Start: `invoked-unknown` → `launcher-raised` | `start-not-certified` |
 `ack-unavailable` | `accepted` | `abandoned`.
 
+**Altattempts ohne `elevated`-Feld.** Attempts aus der Zeit vor dem Feld (oder mit
+`elevated: null`) zählen als „erhöht“. Ein nicht erhöhter Auflöserlauf kann dann
+nicht ausschließen, dass ein erhöhtes Kind des Kontos mit unlesbarem Eigentümer
+läuft, und lässt den Attempt gesperrt. **Ausweg:** Den Dispatch einmal aus einer
+erhöhten Sitzung (Administrator/root) laufen lassen; ein erhöhter Auflöser sieht
+alle Prozesse und kann den Attempt bei sauberem Scan auflösen. Den Attempt von
+Hand zu editieren oder zu löschen ist kein Ausweg (kein Beleg, keine Logzeile).
+
+**Kein Start ohne Claim.** Weder der SDK-Pfad noch ein nativer Agent-Spawn darf
+einen Companion ohne erfolgreichen `--claim-companion` für genau diese Session-ID
+starten (Prompt-Schritt (c8)); fehlt Runtime, Modell, Slot oder Quotenreadback,
+wird weder quittiert noch gestartet.
+
 `pending-reconcile` bedeutet: Ein Start könnte stattgefunden haben. Den
 eigenen Attempt, Claim und AgentLauncher-Registry-/Prozessbeleg prüfen; **kein
 zweiter Start desselben Claims**, kein fremder Prozesskill und kein blindes

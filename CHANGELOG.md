@@ -4,6 +4,15 @@ All notable changes to ticket-master are documented here.
 
 ## [Unreleased]
 
+### Prompt rule "no claim, no start, not even natively" and companion doc follow-ups (T-20261128-309481012)
+
+- Prompt step (c8) DE/EN: a companion may only be started after a successful `--claim-companion` for exactly that session
+  ID, on the SDK route and for a native agent spawn alike (source review A9); missing runtime/model/slot/quota now means
+  "do not acknowledge and do not start".
+- `docs/COMPANION_DISPATCH.de.md` and new `.en.md` summary: the way out for old attempts without an `elevated` field
+  (only an elevated resolver run resolves them) and the no-claim-no-start rule.
+- Contract test pins the rule in both prompt languages and the elevated way out in both docs.
+
 ### One source of truth for the audit verdict (T-20261128-309481012, source review A10)
 
 - Boot step (c6) `auditor_bridge.py --check` and the session report (c8) used different `enabled` sources
