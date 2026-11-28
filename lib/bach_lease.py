@@ -345,7 +345,13 @@ def _urllib_transport(method: str, url: str, headers: dict, body: bytes | None,
         with urllib.request.urlopen(req, timeout=timeout) as resp:  # noqa: S310 - scheme checked
             return resp.status, _json_or_empty(resp.read())
     except urllib.error.HTTPError as exc:
-        return exc.code, _json_or_empty(exc.read())
+        # The status line arrived; a reset while reading the error body must not hide it
+        # (a 401 stays a 401 for the callers, who treat it as "lead refused", not "outage").
+        try:
+            raw = exc.read()
+        except (OSError, TimeoutError):
+            raw = b""
+        return exc.code, _json_or_empty(raw)
     except (urllib.error.URLError, OSError, TimeoutError) as exc:
         raise LeaseUnavailableError(f"lead not reachable ({type(exc).__name__})") from exc
 

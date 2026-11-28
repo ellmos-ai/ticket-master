@@ -1167,3 +1167,42 @@ def test_renew_leases_resolves_host_before_any_lease_action(tmp_path, lead, monk
     assert rc_ok == 0, out_ok
     assert f"RELEASED: {tid_solved}" in out_ok
     assert f"RENEWED: {TID} -- renewed" in out_ok
+
+
+class _ResetBody:
+    """A response body whose read() dies like a peer reset (WinError 10054)."""
+
+    def read(self, *_a):
+        raise ConnectionResetError(10054, "reset while reading the body")
+
+    def close(self):
+        pass
+
+
+def test_urllib_transport_keeps_http_status_when_error_body_read_resets(monkeypatch):
+    # T-20261128-853588345: an HTTPError whose body read() is reset used to escape as a raw
+    # traceback. The status line already arrived: 401 must stay a 401 (empty body).
+    import urllib.error
+
+    def reset_on_body(req, timeout=None):
+        raise urllib.error.HTTPError(req.full_url, 401, "Unauthorized", {}, _ResetBody())
+
+    monkeypatch.setattr(bach_lease.urllib.request, "urlopen", reset_on_body)
+    assert bach_lease._urllib_transport("POST", "http://lead.invalid/x", {}, None, 1.0) == (401, {})
+
+
+def test_urllib_transport_success_body_reset_is_lease_unavailable(monkeypatch):
+    class Resp:
+        status = 200
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_a):
+            return False
+
+        read = _ResetBody.read
+
+    monkeypatch.setattr(bach_lease.urllib.request, "urlopen", lambda req, timeout=None: Resp())
+    with pytest.raises(bach_lease.LeaseUnavailableError, match="ConnectionResetError"):
+        bach_lease._urllib_transport("POST", "http://lead.invalid/x", {}, None, 1.0)
