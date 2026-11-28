@@ -11,6 +11,7 @@ import hashlib
 import importlib
 import json
 import math
+import os
 import re
 import stat
 from datetime import datetime, timedelta, timezone
@@ -27,6 +28,10 @@ except ImportError:
 ADMISSION_SCHEMA = "ticket-master.companion-admission.v1"
 ATTEMPT_SCHEMA = "ticket-master.companion-dispatch-attempt.v1"
 MAX_AGE = timedelta(minutes=2)
+# An attempt without registry record or acceptance evidence is only reconciled after this period (a start in
+# flight registers within seconds) AND after a clean process scan found no child of that attempt.
+ABANDON_AFTER = timedelta(minutes=15)
+RECONCILE_LOG = ".companion-reconcile.log"  # not *.json: the claim ledger reads every *.json
 
 
 def _stamp(value: Any, label: str) -> datetime:
@@ -197,13 +202,119 @@ def _process_state(pid: Any, birth: Any) -> str:
         return "unknown"
 
 
+def _children_scan(dispatch_name: str, work_dir: Any, cwd: Any, since: float) -> str:
+    """Look for OS processes of this OS user that belong to one start attempt.
+
+    "none" only after a complete, error-free enumeration: no process of the current user carries the dispatch name
+    on its command line or runs inside the attempt's work directory.  "live" if one does.  Everything else
+    (psutil missing, enumeration or per-process probe errors for our own processes) is "unknown".
+    A process created before the attempt (`since`, epoch seconds) cannot be its child and is skipped even if
+    its details are unreadable (elevated processes of the same account).
+    """
+    try:
+        psutil = importlib.import_module("psutil")
+    except ImportError:
+        return "unknown"
+    roots = []
+    for raw in (work_dir, cwd):
+        if not isinstance(raw, str) or not raw.strip():
+            return "unknown"
+        roots.append(Path(raw))
+    try:
+        me = psutil.Process().username()
+        for process in psutil.process_iter():
+            try:
+                owner = process.username()
+            except psutil.NoSuchProcess:
+                continue
+            except (psutil.Error, OSError, ValueError):
+                continue  # protected/elevated process: not a child our unprivileged launcher can have made
+            if owner != me:
+                continue  # another account: not a child of this OS user
+            try:
+                if process.create_time() < since - 1.0:
+                    continue
+                command = " ".join(process.cmdline())
+                where = Path(process.cwd())
+            except psutil.NoSuchProcess:
+                continue
+            except (psutil.Error, OSError, ValueError):
+                # Cannot read a process of our own account: it might be the child.
+                return "unknown"
+            if dispatch_name in command or any(where == r or r in where.parents for r in roots):
+                return "live"
+    except (psutil.Error, OSError, ValueError):
+        return "unknown"
+    return "none"
+
+
+def _write_json_atomic(path: Path, data: dict[str, Any]) -> None:
+    temp = path.with_suffix(f".{os.getpid()}.tmp")
+    with temp.open("w", encoding="utf-8") as handle:
+        json.dump(data, handle, ensure_ascii=False)
+        handle.write("\n")
+    os.replace(temp, path)
+
+
+def _update_attempt(path: Path, **fields: Any) -> None:
+    """Advance the durable attempt record (called under the dispatch lock)."""
+    data = json.loads(path.read_text(encoding="utf-8"))
+    data.update(fields, updated_at=datetime.now(timezone.utc).isoformat())
+    _write_json_atomic(path, data)
+
+
+def _note_attempt(path: Path, **fields: Any) -> None:
+    """Best effort progress note on the way out of a dispatch; a failure keeps the earlier status."""
+    try:
+        _update_attempt(path, **fields)
+    except (OSError, ValueError):
+        pass
+
+
+def _abandon_attempt(directory: Path, path: Path | None, data: dict[str, Any], now: datetime) -> bool:
+    """Automatic resolver for an attempt that left no registry record and no acceptance evidence.
+
+    Frees the slot only when all of these hold: the attempt is older than ABANDON_AFTER, it names its
+    own work directory and cwd, and a clean scan finds no live child.  Anything unclear stays blocked.
+    The decision is written into the attempt record and appended to the reconcile log.
+    """
+    if path is None:
+        return False
+    try:
+        created = _stamp(data.get("created_at"), "attempt.created_at")
+    except ValueError:
+        return False
+    if now - created < ABANDON_AFTER:
+        return False
+    if _children_scan(data["dispatch_name"], data.get("expected_work_dir"),
+                      data.get("expected_cwd"), created.timestamp()) != "none":
+        return False
+    stamp = now.isoformat()
+    reason = ("no registry record, no acceptance evidence, older than "
+              f"{int(ABANDON_AFTER.total_seconds() // 60)} min, clean process scan found no child")
+    _update_attempt(path, status="abandoned", abandoned_at=stamp, abandoned_reason=reason,
+                    previous_status=data.get("status"))
+    with (directory / RECONCILE_LOG).open("a", encoding="utf-8") as log:
+        log.write(json.dumps({"at": stamp, "dispatch_name": data["dispatch_name"],
+                              "session_id": data.get("session_id"), "action": "abandoned",
+                              "previous_status": data.get("status"), "reason": reason},
+                             ensure_ascii=False) + "\n")
+    return True
+
+
 def _sdk_occupancy(directory: Path, registry_dirs: set[Path],
-                   launcher_module: Any, attempts: dict[str, dict[str, Any]]) -> int:
+                   launcher_module: Any, attempts: dict[str, dict[str, Any]],
+                   attempt_paths: dict[str, Path] | None = None,
+                   now: datetime | None = None) -> int:
     """Read existing SDK registries and claim ledger under the dispatch lock.
 
     Native chat management cannot see these OS children.  Missing/corrupt
     records and ambiguous attempts fail closed; no registry is modified.
+    An attempt without any record is resolved automatically by `_abandon_attempt` once it is
+    provably dead; an `abandoned` attempt no longer blocks.
     """
+    now = now or datetime.now(timezone.utc)
+    attempt_paths = attempt_paths or {}
     registry_type = getattr(launcher_module, "AgentProcessRegistry", None)
     if registry_type is None:
         raise ValueError("agent-launcher registry API unavailable")
@@ -303,7 +414,10 @@ def _sdk_occupancy(directory: Path, registry_dirs: set[Path],
             if state == "live":
                 live_ids.add((pid, float(birth)))
         elif name in attempts:
-            raise ValueError("prior companion start cannot be reconciled")
+            if attempts[name].get("status") == "abandoned":
+                continue
+            if not _abandon_attempt(directory, attempt_paths.get(name), attempts[name], now):
+                raise ValueError("prior companion start cannot be reconciled")
     return len(live_ids)
 
 
@@ -382,6 +496,7 @@ def dispatch_companion(session_id: str, admission_file: str | Path, *,
         quota_measured = _stamp(admission["quota"]["readback"]["checked_at"],
                                 "quota.readback.checked_at")
         prior_attempts: dict[str, dict[str, Any]] = {}
+        prior_paths: dict[str, Path] = {}
         for prior in directory.glob("*.dispatch-attempt"):
             data = json.loads(prior.read_text(encoding="utf-8"))
             if (not isinstance(data, dict) or data.get("schema") != ATTEMPT_SCHEMA
@@ -389,6 +504,7 @@ def dispatch_companion(session_id: str, admission_file: str | Path, *,
                     or data.get("dispatch_name") in prior_attempts):
                 raise ValueError("prior companion attempt is invalid")
             prior_attempts[data["dispatch_name"]] = data
+            prior_paths[data["dispatch_name"]] = prior
             created = _stamp(data.get("created_at"), "attempt.created_at")
             if min(management_checked, quota_checked, quota_measured) <= created:
                 raise ValueError("management admission predates another dispatch attempt")
@@ -405,10 +521,11 @@ def dispatch_companion(session_id: str, admission_file: str | Path, *,
                 if not stat.S_ISDIR(default_mode):
                     raise ValueError("default companion registry is not a directory")
                 registry_dirs.add(default_registry)
+        checked_now = datetime.now(timezone.utc)
         sdk_active = _sdk_occupancy(directory, registry_dirs, launcher_module,
-                                    prior_attempts)
+                                    prior_attempts, prior_paths, checked_now)
         _validate_admission(admission, claim, profile, provider, model,
-                            datetime.now(timezone.utc), sdk_active=sdk_active)
+                            checked_now, sdk_active=sdk_active)
         launcher = launcher_module.AgentLauncher(Path(registry_dir), work_root)
         work_dir, launch_cwd = session_boot._sdk_start_paths(
             work_root, claim["dispatch_name"], launcher)
@@ -438,10 +555,12 @@ def dispatch_companion(session_id: str, admission_file: str | Path, *,
                                 "ticket_master_work_root": str(work_root)},
             )
         except Exception as exc:
+            _note_attempt(attempt, status="launcher-raised", error=type(exc).__name__)
             return {"status": "pending-reconcile", "reason": f"launcher raised {type(exc).__name__}"}
         if (getattr(result, "ok", None) is not True
                 or getattr(result, "name", None) != claim["dispatch_name"]
                 or getattr(result, "already_running", None)):
+            _note_attempt(attempt, status="start-not-certified")
             return {"status": "pending-reconcile", "reason": "launcher did not certify a new start"}
         # This is the existing native registry/PID/birth verifier, not a new
         # acceptance rule or an acceptance based on StartResult alone.
@@ -450,7 +569,9 @@ def dispatch_companion(session_id: str, admission_file: str | Path, *,
                 session_id, f"agent-launcher:{claim['dispatch_name']}",
                 config=dispatch_config)
         except (ValueError, OSError) as exc:
+            _note_attempt(attempt, status="ack-unavailable")
             return {"status": "pending-reconcile", "reason": f"native ACK unavailable: {exc}"}
+        _note_attempt(attempt, status="accepted")
         return {"status": "accepted", "claim_id": claim["claim_id"],
                 "acceptance_evidence": accepted["acceptance_evidence"]}
     finally:
