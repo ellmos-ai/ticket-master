@@ -89,6 +89,8 @@ def load_profile(config: dict[str, Any] | None = None) -> dict[str, Any]:
     if not isinstance(filters, list) or any(x not in {"error", "blocked", "decision", "deadline"} for x in filters):
         raise ValueError("invalid attention.filters")
     companion = settings.get("companion", {})
+    if "model_matrix" in companion and not isinstance(companion["model_matrix"], str):
+        raise ValueError("companion.model_matrix must be a path string")
     luna_limit = companion.get("max_luna", 2)
     high_limit = companion.get("max_high", 1)
     if (type(luna_limit) is not int or luna_limit not in {1, 2}

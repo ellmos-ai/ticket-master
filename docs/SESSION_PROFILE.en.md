@@ -40,6 +40,8 @@ Example: clear the three read-only areas and keep the rest blocked.
     (see `COMPANION_DISPATCH.de.md`);
   - `audit`: two conflicting verdicts in one boot, limits only in the prompt (A10/A11);
   - `umbruch`: publication rule only in the prompt, interactive vs automation not separated (A15).
+- Optional `settings.companion.model_matrix` (path string): location of the role matrix `models.local.json` used to
+  derive the companion's model class (see `COMPANION_DISPATCH.en.md`); `TM_MODEL_MATRIX` takes precedence.
 - `active_areas` alone never enables an area the profile did not request.
 - The effective state (`session_profile.effective_settings()`, `session_boot.py --report`) reports `active_areas` next
   to `requested` and `settings`.

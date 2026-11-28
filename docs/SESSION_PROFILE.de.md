@@ -42,6 +42,8 @@ Beispiel: Die drei lesenden Bereiche freigeben, den Rest gesperrt lassen.
     (siehe `COMPANION_DISPATCH.de.md`);
   - `audit`: zwei widersprüchliche Verdikte im Boot und Limits nur im Prompt (A10/A11);
   - `umbruch`: Veröffentlichungsregel nur im Prompt, interaktiv/Automation nicht getrennt (A15).
+- Optionales Feld `settings.companion.model_matrix` (Pfadzeichenkette): Ort der Rollen-Matrix `models.local.json`
+  für die abgeleitete Modellklasse des Companions (siehe `COMPANION_DISPATCH.de.md`); `TM_MODEL_MATRIX` hat Vorrang.
 - `active_areas` allein schaltet nichts ein, was das Profil nicht ohnehin wünscht.
 - Der effektive Stand (`session_profile.effective_settings()`, `session_boot.py --report`) nennt `active_areas`
   zusätzlich zu `requested` und `settings`.
