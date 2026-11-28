@@ -39,7 +39,9 @@ Example: clear the three read-only areas and keep the rest blocked.
   - `companion`: starts agents and needs the AgentLauncher, a work root and a TASKPLAN role model
     (see `COMPANION_DISPATCH.de.md`);
   - `audit`: two conflicting verdicts in one boot, limits only in the prompt (A10/A11);
-  - `umbruch`: publication rule only in the prompt, interactive vs automation not separated (A15).
+  - `umbruch`: the publication rule lives in the prompt; since A15 `session_boot.py --report` also names
+    `umbruch.mode` (`interactive`/`automation`, `--automation` or `TM_AUTOMATION=1`) as information only, which blocks
+    nothing. `umbruch` stays blocked per area until this path has had its second review.
 - `active_areas` alone never enables an area the profile did not request.
 - The effective state (`session_profile.effective_settings()`, `session_boot.py --report`) reports `active_areas` next
   to `requested` and `settings`.

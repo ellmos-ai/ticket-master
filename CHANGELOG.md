@@ -4,6 +4,16 @@ All notable changes to ticket-master are documented here.
 
 ## [Unreleased]
 
+### umbruch: interactive vs automation (T-20261128-991482286, source review A15)
+
+- Prompt (c8) DE/EN: an interactive run executes merge and deploy in the same turn after a publication-linked approval and
+  proves it live; an automation run takes only the slow path (PR, second review or bot merge, live with the next regular
+  deploy run) and never publishes immediately.
+- `session_boot.py --report` returns `umbruch.mode` (`interactive` default; `automation` via `--automation` or
+  `TM_AUTOMATION=1`, unclear values count as automation), a mode-specific `rule` and `gate: false`. Information only:
+  it blocks and publishes nothing. The former `rule` text moved to `umbruch.approval`.
+- Tests in `tests/test_umbruch_mode.py`.
+
 ### Prompt rule "no claim, no start, not even natively" and companion doc follow-ups (T-20261128-309481012)
 
 - Prompt step (c8) DE/EN: a companion may only be started after a successful `--claim-companion` for exactly that session

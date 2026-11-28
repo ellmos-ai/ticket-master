@@ -41,7 +41,9 @@ Beispiel: Die drei lesenden Bereiche freigeben, den Rest gesperrt lassen.
   - `companion`: startet Agenten und braucht AgentLauncher, Workroot und ein TASKPLAN-Rollenmodell
     (siehe `COMPANION_DISPATCH.de.md`);
   - `audit`: zwei widersprüchliche Verdikte im Boot und Limits nur im Prompt (A10/A11);
-  - `umbruch`: Veröffentlichungsregel nur im Prompt, interaktiv/Automation nicht getrennt (A15).
+  - `umbruch`: Veröffentlichungsregel steht im Prompt; `session_boot.py --report` nennt seit A15 zusätzlich
+    `umbruch.mode` (`interactive`/`automation`, `--automation` oder `TM_AUTOMATION=1`) als reine Auskunft, die nichts
+    sperrt. Per Bereich bleibt `umbruch` bis zur Zweitprüfung dieses Wegs gesperrt.
 - `active_areas` allein schaltet nichts ein, was das Profil nicht ohnehin wünscht.
 - Der effektive Stand (`session_profile.effective_settings()`, `session_boot.py --report`) nennt `active_areas`
   zusätzlich zu `requested` und `settings`.

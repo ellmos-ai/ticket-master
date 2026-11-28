@@ -745,6 +745,14 @@ Manuskriptversion Modellreviews ersetzen. Ist sie klar mit „veröffentlichen�
 oder einer benannten Publikationsvorlage verbunden, autorisiert sie auch die
 Publikation. Version und Provenienz getrennt festhalten. Die allgemeine
 Präferenz genehmigt weder ungeprüfte Inhalte noch eine beliebige Fassung.
+**Interaktiver Lauf:** Gibt der Nutzer im Gespräch eine veröffentlichungsbezogene
+Freigabe, werden Merge und Deploy sofort im selben Zug ausgeführt und live per
+Readback belegt. **Automationslauf:** nur der langsame Weg (PR, Zweitprüfung bzw.
+Bot-Merge, live erst mit dem nächsten regulären Deploy-Lauf), nie sofortiges
+Veröffentlichen, auch mit hinterlegter Freigabe. `session_boot.py --report` nennt
+den Lauf als `umbruch.mode` (`interactive`, bei `--automation` oder
+`TM_AUTOMATION=1` `automation`, unklare Werte zählen als `automation`). Das ist reine
+Auskunft: Der Report sperrt nichts und veröffentlicht nichts.
 
 ### (c9) Agenda- und Kalender-Brücke (optional)
 

@@ -293,7 +293,24 @@ def approval_ticket_plan(case: dict[str, Any], tickets_dir: str | Path) -> dict[
             "reason": "verified approval still lacks a lifecycle ticket"}
 
 
-def report(config: dict[str, Any] | None = None) -> dict[str, Any]:
+UMBRUCH_RULES = {
+    "interactive": "Interactive run: a user approval tied to publishing a named version authorizes merge and deploy "
+                   "in the same turn, proven live by a readback. Information only: this report blocks nothing "
+                   "and publishes nothing.",
+    "automation": "Automation run: only the slow path (PR, second review or bot merge; live with the next regular "
+                  "deploy run); never publish immediately, even with an approval on file. Information only: "
+                  "this report blocks nothing and publishes nothing.",
+}
+
+
+def run_mode(automation: bool = False) -> str:
+    """`automation` from --automation or TM_AUTOMATION; an unclear value fails toward the slow path."""
+    if automation:
+        return "automation"
+    return "interactive" if os.environ.get("TM_AUTOMATION", "") in ("", "0") else "automation"
+
+
+def report(config: dict[str, Any] | None = None, *, automation: bool = False) -> dict[str, Any]:
     config = config if config is not None else config_paths.tm_config()
     profile = session_profile.effective_settings(config)
     settings = profile["settings"]
@@ -314,7 +331,8 @@ def report(config: dict[str, Any] | None = None) -> dict[str, Any]:
                           "max_high": settings["companion"]["max_high"],
                           "dispatch": "agent checks live slots/authority, claims once, dispatches and records acceptance"},
             "umbruch": {"enabled": settings["umbruch"]["enabled"],
-                        "rule": "Concrete version-linked user approval may replace model reviews; publication requires explicit publication-linked approval."},
+                        "approval": "Concrete version-linked user approval may replace model reviews; publication requires explicit publication-linked approval.",
+                        "mode": run_mode(automation), "rule": UMBRUCH_RULES[run_mode(automation)], "gate": False},
             "planning_bridges": planning_bridges.planning_status(config)}
 
 
@@ -620,12 +638,14 @@ def _cli() -> int:
     parser.add_argument("--receipt", help="agent-launcher:<claim dispatch_name>, verified against its native registry")
     parser.add_argument("--admission-file", help="private, current controller admission JSON for --dispatch-companion")
     parser.add_argument("--tickets-dir", help="verified canonical queue root for --plan-approval-ticket")
+    parser.add_argument("--automation", action="store_true",
+                        help="--report: mark this as an automation run (also TM_AUTOMATION=1)")
     parser.add_argument("--config")
     args = parser.parse_args()
     config = config_paths.tm_config(args.config)
     try:
         if args.report:
-            result = report(config)
+            result = report(config, automation=args.automation)
         elif args.route_evidence:
             evidence = json.loads(Path(args.route_evidence).read_text(encoding="utf-8-sig"))
             if not isinstance(evidence, dict):
