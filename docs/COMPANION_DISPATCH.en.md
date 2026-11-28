@@ -19,7 +19,18 @@ rules that operators and agents need most; on any difference the German text win
   model, model without a tier, wrong schema, missing or unreadable file all stop before the attempt; an admission
   `model_class` must not contradict the derivation. Path: `TM_MODEL_MATRIX`, else `settings.companion.model_matrix`, else
   the first existing of `~/.claude/skills/model-strategy/`, `~/.codex/skills/model-strategy/`, the OneDrive library
-  (`.TOPICS/.AI/.SKILLS/skills/dev/model-strategy/`), each `models.local.json`.
+  (`.TOPICS/.AI/.SKILLS/skills/dev/model-strategy/`), each `models.local.json`. Only the `model_id` of a tier's provider
+  listing places a model in that tier; `reviewer_model_id` / `alt_model_id` never count. A matrix of the wrong shape
+  (e.g. `tiers` or `providers` as a list) stops with a clean `ValueError`.
+- **Per-role model and effort (`settings.companion.role_models`).** Optional profile field
+  `{taskwriter|tasksolver|maintainer: {"model": "...", "effort": "..."}}` (both non-empty strings, known roles only,
+  nothing else). An entry replaces model and effort of the TASKPLAN role profile for this dispatch only (TASKPLAN's
+  own model/effort may then be empty); provider and role are still checked against TASKPLAN, and without an entry
+  nothing changes. Before any attempt, all fail-closed: the model must be `low-medium` (see above) and match the
+  admission's `model`; the effort must be a level in the model's `effort_levels` in the matrix (gpt-6-luna:
+  medium/high/max, so `xhigh` is invalid) and at most the tier ceiling `reasoning_effort` of the provider listing in
+  `worker` / `light_worker` (a model in both tiers gets the higher ceiling; a tier without a ceiling stops the start).
+  Order: low < medium < high < xhigh < max.
 - **Quota floor.** The measured remaining quota of every window must exceed `100 - sparmodus_used_pct` percent (default
   80, so more than 20 %), read by the same loader and thresholds file as the audit gate; at or below it nothing starts.
 - Only the native `companion_ack` verifier turns a start into `accepted`; a launcher exit code or free text does not.

@@ -27,6 +27,29 @@ AREA_ACTIVATABLE = ("approval_routing", "decision_draw", "attention")
 DEFAULT_PROFILE = Path.home() / ".config" / "ticket-master" / "session-profile.json"
 
 
+def _companion_roles() -> tuple[str, ...]:
+    try:
+        from . import session_boot
+    except ImportError:
+        import session_boot
+    return session_boot.ROLES
+
+
+def _validate_role_models(role_models: Any) -> None:
+    """`companion.role_models`: {role: {"model": str, "effort": str}}, roles from session_boot.ROLES.
+    The values are only checked against the role matrix at dispatch time."""
+    if not isinstance(role_models, dict):
+        raise ValueError("companion.role_models must be an object keyed by role")
+    roles = _companion_roles()
+    for role, spec in role_models.items():
+        if role not in roles:
+            raise ValueError(f"companion.role_models: unknown role {role!r} (known: {', '.join(roles)})")
+        if (not isinstance(spec, dict) or set(spec) != {"model", "effort"}
+                or any(not isinstance(spec[key], str) or not spec[key].strip() for key in spec)):
+            raise ValueError(f"companion.role_models.{role} must be an object with non-empty string "
+                             "`model` and `effort` only")
+
+
 def profile_path(config: dict[str, Any] | None = None) -> Path:
     raw = os.environ.get(PROFILE_ENV) or (config or {}).get("session_profile_path")
     return config_paths.resolve_config_path(raw) or DEFAULT_PROFILE
@@ -91,6 +114,8 @@ def load_profile(config: dict[str, Any] | None = None) -> dict[str, Any]:
     companion = settings.get("companion", {})
     if "model_matrix" in companion and not isinstance(companion["model_matrix"], str):
         raise ValueError("companion.model_matrix must be a path string")
+    if "role_models" in companion:
+        _validate_role_models(companion["role_models"])
     luna_limit = companion.get("max_luna", 2)
     high_limit = companion.get("max_high", 1)
     if (type(luna_limit) is not int or luna_limit not in {1, 2}

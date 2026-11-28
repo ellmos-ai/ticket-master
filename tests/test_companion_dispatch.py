@@ -23,11 +23,15 @@ import session_boot  # noqa: E402
 
 def _write_matrix(tmp_path, *, schema="1.2.0", worker="gpt-6-luna", high="gpt-6.1-sol", deprecated=()):
     """A minimal canonical role matrix (shape of models.local.json 1.2.0)."""
+    levels = {"gpt-6-luna": ["medium", "high", "max"], "gpt-6.1-sol": ["low", "medium", "high", "xhigh", "max"]}
+
     def row(model_id, roles):
         return {"id": model_id, "provider": "openai-codex", "roles": roles,
-                "deprecated": model_id in deprecated}
+                "deprecated": model_id in deprecated, "effort_levels": levels.get(model_id, [])}
 
-    tier = lambda model_id: {"providers": {"openai-codex": {"model_id": model_id}}}  # noqa: E731
+    def tier(model_id, effort=None):
+        listed = {"model_id": model_id, **({"reasoning_effort": effort} if effort else {})}
+        return {"providers": {"openai-codex": listed}}
     path = tmp_path / "models.local.json"
     path.write_text(json.dumps({
         "schema_version": schema,
@@ -35,12 +39,12 @@ def _write_matrix(tmp_path, *, schema="1.2.0", worker="gpt-6-luna", high="gpt-6.
                    row("gpt-6-astra", ["escalation"]), row("gpt-unlisted-in-tiers", ["worker"])],
         "automation_role_routing": {"tiers": {
             "thinker_reviewer": tier(high), "thinker_medium": tier(high),
-            "worker": tier(worker), "light_worker": tier(worker)}},
+            "worker": tier(worker, "high"), "light_worker": tier(worker, "medium")}},
     }), encoding="utf-8")
     return path
 
 
-def _fixture(tmp_path, monkeypatch, *, compatibility="active", model="gpt-6-luna"):
+def _fixture(tmp_path, monkeypatch, *, compatibility="active", model="gpt-6-luna", companion=None):
     monkeypatch.setenv(dispatch.MODEL_MATRIX_ENV, str(_write_matrix(tmp_path)))
     monkeypatch.setattr(auditor_bridge, "DEFAULT_THRESHOLDS_CONFIG_PATH", tmp_path / "token_budget_config.json")
     monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
@@ -48,7 +52,7 @@ def _fixture(tmp_path, monkeypatch, *, compatibility="active", model="gpt-6-luna
     profile = tmp_path / "profile.json"
     profile.write_text(json.dumps({"schema": "ticket-master.session-profile.v1",
                                    "runtime_compatibility": compatibility,
-                                   "settings": {"companion": {"enabled": True, "max_luna": 1}}}),
+                                   "settings": {"companion": {"enabled": True, "max_luna": 1, **(companion or {})}}}),
                        encoding="utf-8")
     monkeypatch.setenv("TM_SESSION_PROFILE", str(profile))
     config = {"session_profile_path": str(profile),
