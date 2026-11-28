@@ -11,6 +11,8 @@ All notable changes to ticket-master are documented here.
   "do not acknowledge and do not start".
 - `docs/COMPANION_DISPATCH.de.md` and new `.en.md` summary: the way out for old attempts without an `elevated` field
   (only an elevated resolver run resolves them) and the no-claim-no-start rule.
+- Scope: the rule covers only the automatic role companion; an explicit `spawn` from the role menu and the ticket-series
+  companion pattern are expressly not affected (second review).
 - Contract test pins the rule in both prompt languages and the elevated way out in both docs.
 
 ### One source of truth for the audit verdict (T-20261128-309481012, source review A10)

@@ -11,7 +11,8 @@ rules that operators and agents need most; on any difference the German text win
 - **No successful claim, no start, not even natively.** Neither the SDK route nor a native agent spawn may start a
   companion unless `session_boot.py --claim-companion <ID>` returned `pending` for exactly that session ID. If the
   runtime, the configured model, a free slot or a measured quota readback is missing, nothing is acknowledged and
-  nothing is started (prompt step (c8)).
+  nothing is started (prompt step (c8)). The rule covers the **automatic** role companion only; an explicit user
+  `spawn` from the role menu and the ticket-series companion pattern are not affected.
 - Only the native `companion_ack` verifier turns a start into `accepted`; a launcher exit code or free text does not.
   On `pending-reconcile` inspect the attempt and the registry process; never start the same claim again.
 

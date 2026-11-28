@@ -686,7 +686,9 @@ authoritative session ID, call `python -X utf8 lib/session_boot.py --claim-compa
 start. **No successful claim, no start, not even natively:** only when
 `--claim-companion` returns `pending` for exactly this session ID (new, or
 existing and reconciled) may the companion start; on `disabled`, an error or a
-missing claim neither the SDK route nor a native agent spawn runs. Actually dispatch
+missing claim neither the SDK route nor a native agent spawn runs. This applies to
+the automatic role companion of this paragraph; an explicit user `spawn` from the
+role menu and the ticket-series companion pattern are not affected. Actually dispatch
 the proposed role with a useful task. For the optional
 AgentLauncher SDK route, collect fresh native management and provider-quota
 readbacks, then prepare a private admission bound to the exact session, claim,

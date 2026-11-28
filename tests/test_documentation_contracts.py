@@ -86,6 +86,9 @@ def test_companion_start_requires_a_claim_and_old_attempts_have_a_documented_way
     assert "No successful claim, no start, not even natively" in re.sub(r"\s+", " ", en)
     assert "nicht quittieren **und nicht starten**" in de
     assert "must not start" in en
+    assert "Das gilt für den automatischen Rollen-Companion dieses Absatzes" in re.sub(r"\s+", " ", de)
+    assert ("This applies to the automatic role companion of this paragraph" in re.sub(r"\s+", " ", en)
+            and "ticket-series companion pattern are not affected" in re.sub(r"\s+", " ", en))
     for name, marker in (("COMPANION_DISPATCH.de.md", "erhöhten Sitzung"),
                          ("COMPANION_DISPATCH.en.md", "elevated session")):
         text = re.sub(r"\s+", " ", (ROOT / "docs" / name).read_text(encoding="utf-8"))

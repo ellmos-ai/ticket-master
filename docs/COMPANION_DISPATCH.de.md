@@ -149,7 +149,9 @@ Hand zu editieren oder zu löschen ist kein Ausweg (kein Beleg, keine Logzeile).
 **Kein Start ohne Claim.** Weder der SDK-Pfad noch ein nativer Agent-Spawn darf
 einen Companion ohne erfolgreichen `--claim-companion` für genau diese Session-ID
 starten (Prompt-Schritt (c8)); fehlt Runtime, Modell, Slot oder Quotenreadback,
-wird weder quittiert noch gestartet.
+wird weder quittiert noch gestartet. Die Regel gilt für den **automatischen**
+Rollen-Companion; ein ausdrücklich vom Nutzer im Rollenmenü gewählter `spawn` und
+das Companion-Muster für Ticket-Serien sind davon nicht berührt.
 
 `pending-reconcile` bedeutet: Ein Start könnte stattgefunden haben. Den
 eigenen Attempt, Claim und AgentLauncher-Registry-/Prozessbeleg prüfen; **kein
