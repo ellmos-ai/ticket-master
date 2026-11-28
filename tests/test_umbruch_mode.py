@@ -75,3 +75,53 @@ def test_prompts_state_both_modes_and_that_the_report_is_only_information():
         assert marker in de, marker
     for marker in ("Interactive run", "Automation run", "umbruch.mode", "blocks nothing"):
         assert marker in en, marker
+
+
+# ─── Regel "Veröffentlichen: interaktiv sofort, Automation langsam" (OneDrive-CLAUDE.md, U 2026-11-21) ───
+
+def _norm(path):
+    return re.sub(r"\s+", " ", (ROOT / path).read_text(encoding="utf-8"))
+
+
+PROMPT_SENTENCES = {
+    "prompts/TICKET-MASTER.de.md": (
+        "eigenem Deploy-Schritt aus `main`", "umbruch-website",
+        "Ein Merge nach `main` gilt dort als verzögerte Veröffentlichung",
+        "vor dem Ja nicht als mergebarer PR offen liegen",
+        "Branch ohne PR oder geschlossenen PR",
+    ),
+    "prompts/TICKET-MASTER.en.md": (
+        "own deploy step from `main`", "umbruch-website",
+        "A merge into `main` counts there as a delayed publication",
+        "must not sit open as a mergeable PR before the approval",
+        "branch without a PR or a closed PR",
+    ),
+}
+
+
+@pytest.mark.parametrize("path", PROMPT_SENTENCES)
+def test_prompts_carry_scope_delayed_publication_and_no_mergeable_pr_before_approval(path):
+    text = _norm(path)
+    for sentence in PROMPT_SENTENCES[path]:
+        assert sentence in text, sentence
+
+
+def test_automation_report_text_names_the_same_three_points_and_suggests_no_mergeable_pr(tmp_path, monkeypatch):
+    monkeypatch.setenv("TM_AUTOMATION", "1")
+    rule = session_boot.report(_profile(tmp_path, monkeypatch))["umbruch"]["rule"]
+    for phrase in ("own deploy step from main", "delayed publication", "not as a mergeable PR",
+                   "branch without a PR or a closed PR", "already approved"):
+        assert phrase in rule, phrase
+    assert "never publish immediately" in rule and "blocks nothing" in rule
+
+
+def test_interactive_report_text_names_the_scope(tmp_path, monkeypatch):
+    monkeypatch.delenv("TM_AUTOMATION", raising=False)
+    rule = session_boot.report(_profile(tmp_path, monkeypatch))["umbruch"]["rule"]
+    assert "own deploy step from main" in rule
+
+
+@pytest.mark.parametrize("path", ["docs/SESSION_PROFILE.de.md", "docs/SESSION_PROFILE.en.md"])
+def test_profile_docs_mention_the_delayed_publication_rule(path):
+    text = _norm(path)
+    assert ("mergebarer PR" in text) or ("mergeable PR" in text)

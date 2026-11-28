@@ -711,11 +711,16 @@ For `umbruch.enabled`, explicit approval of a named manuscript version may
 replace model reviews. The same approval authorizes publication only when
 clearly tied to publishing or a named publication template. Record version
 and provenance. General preference never approves arbitrary content.
+**Scope:** repos whose live state is produced by their own deploy step from `main`
+(e.g. `umbruch-website` with `publish.ps1`/`publish.sh`).
 **Interactive run:** when the user gives a publication-linked approval in the
 conversation, merge and deploy are executed in the same turn and proven live by a
-readback. **Automation run:** only the slow path (PR, second review or bot merge,
-live with the next regular deploy run), never an immediate publication, even with
-an approval on file. `session_boot.py --report` names the run as `umbruch.mode`
+readback. **Automation run:** only the slow path, and only for already approved
+changes (PR, second review or bot merge, live with the next regular deploy run),
+never an immediate publication, even with an approval on file. A merge into `main`
+counts there as a delayed publication: changes that need approval must not sit open
+as a mergeable PR before the approval. Use a branch without a PR or a closed PR.
+`session_boot.py --report` names the run as `umbruch.mode`
 (`interactive`; `automation` with `--automation` or `TM_AUTOMATION=1`, unclear
 values count as `automation`). This is information only: the report blocks nothing
 and publishes nothing.

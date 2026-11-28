@@ -745,11 +745,16 @@ Manuskriptversion Modellreviews ersetzen. Ist sie klar mit „veröffentlichen�
 oder einer benannten Publikationsvorlage verbunden, autorisiert sie auch die
 Publikation. Version und Provenienz getrennt festhalten. Die allgemeine
 Präferenz genehmigt weder ungeprüfte Inhalte noch eine beliebige Fassung.
+**Geltungsbereich:** Repos, deren Live-Stand per eigenem Deploy-Schritt aus `main`
+entsteht (z. B. `umbruch-website` mit `publish.ps1`/`publish.sh`).
 **Interaktiver Lauf:** Gibt der Nutzer im Gespräch eine veröffentlichungsbezogene
 Freigabe, werden Merge und Deploy sofort im selben Zug ausgeführt und live per
-Readback belegt. **Automationslauf:** nur der langsame Weg (PR, Zweitprüfung bzw.
-Bot-Merge, live erst mit dem nächsten regulären Deploy-Lauf), nie sofortiges
-Veröffentlichen, auch mit hinterlegter Freigabe. `session_boot.py --report` nennt
+Readback belegt. **Automationslauf:** nur der langsame Weg und nur für bereits
+freigegebene Änderungen (PR, Zweitprüfung bzw. Bot-Merge, live erst mit dem nächsten
+regulären Deploy-Lauf), nie sofortiges Veröffentlichen, auch mit hinterlegter
+Freigabe. Ein Merge nach `main` gilt dort als verzögerte Veröffentlichung:
+Freigabepflichtige Änderungen dürfen deshalb vor dem Ja nicht als mergebarer PR offen
+liegen. Branch ohne PR oder geschlossenen PR verwenden. `session_boot.py --report` nennt
 den Lauf als `umbruch.mode` (`interactive`, bei `--automation` oder
 `TM_AUTOMATION=1` `automation`, unklare Werte zählen als `automation`). Das ist reine
 Auskunft: Der Report sperrt nichts und veröffentlicht nichts.

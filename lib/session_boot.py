@@ -294,12 +294,15 @@ def approval_ticket_plan(case: dict[str, Any], tickets_dir: str | Path) -> dict[
 
 
 UMBRUCH_RULES = {
-    "interactive": "Interactive run: a user approval tied to publishing a named version authorizes merge and deploy "
-                   "in the same turn, proven live by a readback. Information only: this report blocks nothing "
-                   "and publishes nothing.",
-    "automation": "Automation run: only the slow path (PR, second review or bot merge; live with the next regular "
-                  "deploy run); never publish immediately, even with an approval on file. Information only: "
-                  "this report blocks nothing and publishes nothing.",
+    "interactive": "Interactive run (repos whose live state comes from their own deploy step from main): a user "
+                   "approval tied to publishing a named version authorizes merge and deploy in the same turn, "
+                   "proven live by a readback. Information only: this report blocks nothing and publishes nothing.",
+    "automation": "Automation run (repos whose live state comes from their own deploy step from main): only the slow "
+                  "path and only for already approved changes (PR, second review or bot merge; live with the next "
+                  "regular deploy run); never publish immediately, even with an approval on file. A merge into main "
+                  "is a delayed publication there: a change that still needs approval is kept not as a mergeable PR but as a "
+                  "branch without a PR or a closed PR. Information only: this report blocks nothing and "
+                  "publishes nothing.",
 }
 
 

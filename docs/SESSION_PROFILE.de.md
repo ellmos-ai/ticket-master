@@ -43,7 +43,9 @@ Beispiel: Die drei lesenden Bereiche freigeben, den Rest gesperrt lassen.
   - `audit`: zwei widersprüchliche Verdikte im Boot und Limits nur im Prompt (A10/A11);
   - `umbruch`: Veröffentlichungsregel steht im Prompt; `session_boot.py --report` nennt seit A15 zusätzlich
     `umbruch.mode` (`interactive`/`automation`, `--automation` oder `TM_AUTOMATION=1`) als reine Auskunft, die nichts
-    sperrt. Per Bereich bleibt `umbruch` bis zur Zweitprüfung dieses Wegs gesperrt.
+    sperrt. Ein Merge nach `main` gilt bei Repos mit eigenem Deploy-Schritt als verzögerte Veröffentlichung;
+    freigabepflichtige Änderungen liegen vor dem Ja nicht als mergebarer PR offen (Branch ohne PR oder
+    geschlossener PR). Per Bereich bleibt `umbruch` bis zur Zweitprüfung dieses Wegs gesperrt.
 - Optionales Feld `settings.companion.model_matrix` (Pfadzeichenkette): Ort der Rollen-Matrix `models.local.json`
   für die abgeleitete Modellklasse des Companions (siehe `COMPANION_DISPATCH.de.md`); `TM_MODEL_MATRIX` hat Vorrang.
 - `active_areas` allein schaltet nichts ein, was das Profil nicht ohnehin wünscht.
