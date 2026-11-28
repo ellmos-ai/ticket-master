@@ -62,7 +62,11 @@ def test_global_active_still_enables_everything(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("bad", [
     ["companion"],                  # blocked: needs AgentLauncher, workroot, role model
+    ["audit"],                      # blocked until source review A10/A11 are met
+    ["umbruch"],                    # blocked until source review A15 is met
     ["approval_routing", "companion"],
+    ["attention", "audit"],
+    [["attention"]], [{}], [[]], [1.5], [3], [{"attention": 1}],  # unhashable/non-str elements: no traceback
     ["Attention"],                  # case variant
     ["attention "],                 # whitespace variant
     ["unknown_area"],
@@ -84,10 +88,15 @@ def test_companion_claim_stays_disabled_with_read_areas_active(tmp_path, monkeyp
         session_boot.companion_ack("session-one", "receipt", config={})
 
 
-def test_audit_and_umbruch_stay_off_unless_named(tmp_path, monkeypatch):
+def test_audit_and_umbruch_stay_off_with_read_areas_active(tmp_path, monkeypatch):
     result = _effective(tmp_path, monkeypatch, active_areas=READ_AREAS)
     assert result["settings"]["audit"]["enabled"] is False
     assert result["settings"]["umbruch"]["enabled"] is False
+
+
+def test_audit_umbruch_companion_still_work_through_global_active(tmp_path, monkeypatch):
+    result = _effective(tmp_path, monkeypatch, compatibility="active")
+    assert {"audit", "umbruch", "companion"} <= _enabled(result)
 
 
 def test_attention_redacts_secret_like_values(tmp_path):

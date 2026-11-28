@@ -18,9 +18,12 @@ except ImportError:
 
 PROFILE_ENV = "TM_SESSION_PROFILE"
 AREAS = ("approval_routing", "decision_draw", "attention", "audit", "companion", "umbruch")
-# Areas that `active_areas` may lift out of a global `pending`. The companion starts agents and needs the
-# AgentLauncher, a work root and a TASKPLAN role model; it is only available through the global `active`.
-AREA_ACTIVATABLE = tuple(a for a in AREAS if a != "companion")
+# Areas that `active_areas` may lift out of a global `pending`: the read-only ones whose source review is GO.
+# Blocked until their review conditions are met, reachable only through the global `active`:
+#   companion: starts agents, needs AgentLauncher, work root and TASKPLAN role model;
+#   audit: open verdict/limit conditions (source review A10/A11);
+#   umbruch: open publication-rule condition (source review A15).
+AREA_ACTIVATABLE = ("approval_routing", "decision_draw", "attention")
 DEFAULT_PROFILE = Path.home() / ".config" / "ticket-master" / "session-profile.json"
 
 
@@ -45,10 +48,11 @@ def load_profile(config: dict[str, Any] | None = None) -> dict[str, Any]:
         raise ValueError(f"invalid runtime_compatibility: {path}")
     allowed = set(AREAS)
     active_areas = data.get("active_areas", [])
-    if (not isinstance(active_areas, list) or len(set(active_areas)) != len(active_areas)
-            or any(type(x) is not str or x not in AREA_ACTIVATABLE for x in active_areas)):
+    if (not isinstance(active_areas, list)
+            or any(type(x) is not str or x not in AREA_ACTIVATABLE for x in active_areas)  # types first
+            or len(set(active_areas)) != len(active_areas)):
         raise ValueError(f"invalid active_areas (list of unique names from {', '.join(AREA_ACTIVATABLE)}; "
-                         f"companion is not activatable per area): {path}")
+                         f"companion, audit and umbruch are not activatable per area): {path}")
     settings = data.get("settings")
     if not isinstance(settings, dict) or set(settings) - allowed:
         raise ValueError(f"invalid session profile settings: {path}")

@@ -7,10 +7,11 @@ All notable changes to ticket-master are documented here.
 ### Session profile: per-area activation, secret filter for attention (T-20261128-112752739)
 
 - `session_profile`: optional top-level `active_areas` lifts the global `runtime_compatibility: pending` block for exactly
-  the named areas (`approval_routing`, `decision_draw`, `attention`, `audit`, `umbruch`); the requested `enabled` wish
-  still has to be true. Profiles without the field behave exactly as before. Unknown names, case variants, duplicates
-  and non-list values raise `invalid active_areas` (nothing runs); `companion` is rejected on purpose and stays
-  reachable only through the global `active`. Effective settings now report `active_areas`.
+  the named read-only areas (`approval_routing`, `decision_draw`, `attention`); the requested `enabled` wish
+  still has to be true. Profiles without the field behave exactly as before. Unknown names, case variants, duplicates,
+  non-string elements and non-list values raise `invalid active_areas` (nothing runs); `companion`, `audit` and `umbruch`
+  are rejected on purpose (open source-review conditions) and stay reachable only through the global `active`.
+  Effective settings now report `active_areas`.
 - `attention_report`: secret-like values (`password=`, `token:`, `api_key=`, `Authorization:`, `Bearer ...`) are replaced
   by `[REDACTED]` before a log line enters the boot report (source review A14).
 - Tests for the per-area gate, the companion block, redaction, and `decision_sources` failure/unconfigured paths
