@@ -4,6 +4,10 @@ All notable changes to ticket-master are documented here.
 
 ## [Unreleased]
 
+### Error-body read reset no longer aborts lease calls (T-20261128-853588345)
+
+- `bach_lease._urllib_transport`: a `ConnectionResetError` (or other `OSError`/timeout) while reading an HTTP error body is caught; the status code is returned with an empty body, so 401 stays 401 and `fail_open` keeps working instead of ending in a traceback.
+
 ### Lease renewal without queue root and neutral test host names
 
 - `ticket_mover --renew-leases` without a resolvable queue root now exits `1` and renews nothing, instead of skipping the cache hygiene and renewing INBOX/UNKNOWN leases too (#72).
