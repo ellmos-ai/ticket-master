@@ -11,7 +11,8 @@ bezeugt den aktuellen Management-, Aufgaben-, Lock- und Quotenstand.
 
 - Persönliches Profil `ticket-master.session-profile.v1` ist ausdrücklich
   `runtime_compatibility: active` und `companion.enabled: true`. Bei `pending`
-  meldet der Befehl `disabled` und startet nichts.
+  meldet der Befehl `disabled` und startet nichts. `active_areas` (siehe
+  `SESSION_PROFILE.de.md`) kann den Companion nicht freischalten; der Name ist dort ungültig.
 - Im installierten TASKPLAN ist für die beanspruchte Rolle unter
   `[execution] provider` und `[providers.<provider>.models]` ein konkretes
   Modell konfiguriert; `[providers.<provider>.reasoning_effort]` liefert den

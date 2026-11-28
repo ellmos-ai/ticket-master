@@ -4,6 +4,19 @@ All notable changes to ticket-master are documented here.
 
 ## [Unreleased]
 
+### Session profile: per-area activation, secret filter for attention (T-20261128-112752739)
+
+- `session_profile`: optional top-level `active_areas` lifts the global `runtime_compatibility: pending` block for exactly
+  the named read-only areas (`approval_routing`, `decision_draw`, `attention`); the requested `enabled` wish
+  still has to be true. Profiles without the field behave exactly as before. Unknown names, case variants, duplicates,
+  non-string elements and non-list values raise `invalid active_areas` (nothing runs); `companion`, `audit` and `umbruch`
+  are rejected on purpose (open source-review conditions) and stay reachable only through the global `active`.
+  Effective settings now report `active_areas`.
+- `attention_report`: secret-like values (`password=`, `token:`, `api_key=`, `Authorization:`, `Bearer ...`) are replaced
+  by `[REDACTED]` before a log line enters the boot report (source review A14).
+- Tests for the per-area gate, the companion block, redaction, and `decision_sources` failure/unconfigured paths
+  (source review A17). New docs `docs/SESSION_PROFILE.de.md` / `.en.md`.
+
 ### Error-body read reset no longer aborts lease calls (T-20261128-853588345)
 
 - `bach_lease._urllib_transport`: a `ConnectionResetError` (or other `OSError`/timeout) while reading an HTTP error body is caught; the status code is returned with an empty body, so 401 stays 401 and `fail_open` keeps working instead of ending in a traceback.

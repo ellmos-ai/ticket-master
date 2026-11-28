@@ -38,6 +38,11 @@ SIGNALS = {
     "decision": re.compile(r"\b(decision|entscheidung|freigabe|approval)\b", re.I),
     "deadline": re.compile(r"\b(deadline|frist|fällig|due)\b", re.I),
 }
+# Secret-like values never travel from a log into the boot report.
+SECRET = re.compile(
+    r"(?i)(\b(?:pass(?:word|wd)?|secret|token|api[_-]?key|authorization)\b[\"']?\s*[:=]\s*)"
+    r"(?:bearer\s+)?[\"']?[^\s,;\"']+[\"']?")
+BEARER = re.compile(r"(?i)(\bbearer\s+)[A-Za-z0-9._~+/=-]+")
 SESSION_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{3,127}$")
 LINE_DATE = re.compile(r"^\s*(?:[-*]\s*)?(\d{4}-\d{2}-\d{2})(?:T(\d{2}:\d{2}:\d{2})(Z|[+-]\d{2}:\d{2}))?")
 
@@ -121,6 +126,7 @@ def attention_report(settings: dict[str, Any], *, now: datetime | None = None) -
                 continue
             kind, hit = signal
             snippet = clean if len(clean) <= 500 else clean[max(0, hit.start() - 150):hit.end() + 250]
+            snippet = BEARER.sub(r"\1[REDACTED]", SECRET.sub(r"\1[REDACTED]", snippet))
             key = re.sub(r"\s+", " ", snippet).casefold()
             if key in dedup:
                 continue
