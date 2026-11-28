@@ -16,11 +16,33 @@ import pytest
 from filelock import FileLock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
+import auditor_bridge  # noqa: E402
 import companion_dispatch as dispatch  # noqa: E402
 import session_boot  # noqa: E402
 
 
+def _write_matrix(tmp_path, *, schema="1.2.0", worker="gpt-6-luna", high="gpt-6.1-sol", deprecated=()):
+    """A minimal canonical role matrix (shape of models.local.json 1.2.0)."""
+    def row(model_id, roles):
+        return {"id": model_id, "provider": "openai-codex", "roles": roles,
+                "deprecated": model_id in deprecated}
+
+    tier = lambda model_id: {"providers": {"openai-codex": {"model_id": model_id}}}  # noqa: E731
+    path = tmp_path / "models.local.json"
+    path.write_text(json.dumps({
+        "schema_version": schema,
+        "models": [row("gpt-6-luna", ["worker", "light_worker"]), row("gpt-6.1-sol", ["thinker", "worker"]),
+                   row("gpt-6-astra", ["escalation"]), row("gpt-unlisted-in-tiers", ["worker"])],
+        "automation_role_routing": {"tiers": {
+            "thinker_reviewer": tier(high), "thinker_medium": tier(high),
+            "worker": tier(worker), "light_worker": tier(worker)}},
+    }), encoding="utf-8")
+    return path
+
+
 def _fixture(tmp_path, monkeypatch, *, compatibility="active", model="gpt-6-luna"):
+    monkeypatch.setenv(dispatch.MODEL_MATRIX_ENV, str(_write_matrix(tmp_path)))
+    monkeypatch.setattr(auditor_bridge, "DEFAULT_THRESHOLDS_CONFIG_PATH", tmp_path / "token_budget_config.json")
     monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
     monkeypatch.setattr(session_boot, "_capacity_root", lambda: tmp_path)
     profile = tmp_path / "profile.json"
