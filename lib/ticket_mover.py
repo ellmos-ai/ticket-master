@@ -668,9 +668,55 @@ def suggested_status_line(value: str, dest_cluster: str) -> str | None:
     # move day per the ticket's own request -- not just swapping the leading
     # cluster token and leaving a stale "(seit ...)" behind.
     remainder = value[token.end():]
-    subcat_match = re.match(r"(?:/[\w-]+)?\s*\(seit\s+[\d-]+\)(.*)$", remainder, re.DOTALL)
-    free_text = subcat_match.group(1) if subcat_match else remainder
+    # A subcategory and the one parenthesised qualifier that belongs to it
+    # ("/dependency (gemessen am ...)", "/marker (seit ...)") both describe the
+    # SOURCE cluster and go together (T-20261129-829897821, R-1). Without a
+    # subcategory only a "(seit ...)" stamp is dropped; any other
+    # parenthesis is free text and stays.
+    sub_match = re.match(r"/[\w-]+(?:[ \t]*\([^)]*\))?(.*)$", remainder, re.DOTALL)
+    if sub_match:
+        free_text = sub_match.group(1)
+    else:
+        seit_match = re.match(r"\s*\(seit\s+[\d-]+\)(.*)$", remainder, re.DOTALL)
+        free_text = seit_match.group(1) if seit_match else remainder
     return f"{dest_cluster} (seit {date.today().isoformat()}){free_text}"
+
+
+_HEADER_END_RE = re.compile(r"^-{3,}[ \t]*$", re.MULTILINE)
+
+
+def _head_status_match(text: str):
+    """The STATUS line of the ticket HEADER, or None.
+
+    The header ends at the first `-----` rule (the one above VERLAUF / LOG).
+    A `STATUS:` line further down (a log entry quoting one) is not the ticket's
+    STATUS and must never be rewritten (T-20261129-829897821). Without any rule
+    the 4096-char window applies, as for the audit.
+    """
+    head = text[:4096]
+    end = _HEADER_END_RE.search(head)
+    if end is not None:
+        head = head[:end.start()]
+    return _STATUS_LINE_RE.search(head)
+
+
+def _lifecycle_dest_cluster(source: Path, dest_dir: Path) -> str | None:
+    """Cluster name of a destination that really is a lifecycle folder or the
+    queue root (INBOX alias); None for any other folder (R-2). `_dest_cluster_name`
+    falls back to INBOX for those, which would turn `SOLVED (seit ...)` into
+    `INBOX (seit ...)` for a ticket filed into a stray folder such as `DONE/`."""
+    try:
+        from .ticket_writer import _LIFECYCLE_SUBDIRS
+    except ImportError:
+        from ticket_writer import _LIFECYCLE_SUBDIRS
+    if dest_dir.name.upper() in {n.upper() for n in _LIFECYCLE_SUBDIRS if n}:
+        return _dest_cluster_name(dest_dir)
+    try:
+        if dest_dir.resolve() == queue_root(source).resolve():
+            return _ROOT_ALIAS
+    except OSError:
+        pass
+    return None
 
 
 def _status_mismatch_warning(target: Path, dest_cluster: str) -> str | None:
@@ -680,12 +726,10 @@ def _status_mismatch_warning(target: Path, dest_cluster: str) -> str | None:
     only place that reliably sees both the old and the new location for
     every caller, so it checks here instead of relying on discipline.
 
-    Deliberately non-mutating (rung 2 of this ticket's own recommendation,
-    not rung 1): rewriting STATUS in place would need move_ticket()'s
-    byte-for-byte source/target verification to work against two different
-    byte strings instead of one, in the exact function this module exists
-    to make crash-safe. A stderr warning with copy-ready replacement text
-    gets the same 97-cases-prevented outcome without that risk.
+    Itself non-mutating. Since T-20261129-829897821 move_ticket() applies the
+    same proposal (`_pull_status_forward`) inside the atomic move; this
+    warning remains the fallback for what cannot be rewritten (undecodable
+    file) and for moves that keep the folder.
 
     Returns None when there is nothing to warn about (no parsable STATUS
     line, or its cluster already matches the destination -- both handled
@@ -695,7 +739,7 @@ def _status_mismatch_warning(target: Path, dest_cluster: str) -> str | None:
         head = target.read_text(encoding="utf-8", errors="replace")[:4096]
     except OSError:
         return None
-    match = _STATUS_LINE_RE.search(head)
+    match = _head_status_match(head)
     if match is None:
         return None
     value = match.group("value").strip()
@@ -707,6 +751,37 @@ def _status_mismatch_warning(target: Path, dest_cluster: str) -> str | None:
         f"line still says {value!r}. Pull it forward, e.g.:\n"
         f"  STATUS:        {suggested}"
     )
+
+
+def _pull_status_forward(data: bytes, dest_cluster: str) -> tuple[bytes, str | None]:
+    """T-20261129-829897821: returns `data` with a drifted STATUS value pulled
+    forward onto `dest_cluster`, plus a one-line note (None if untouched).
+
+    Uses exactly the detection and proposal of _status_mismatch_warning (same
+    regex, same head window, same suggested_status_line), so there is no
+    second heuristic: a STATUS that already names the destination cluster, or
+    carries no parsable cluster token, comes back byte-identical -- the
+    qualifiers ("BLOCKED/quota (gemessen am ...)") are information and stay.
+    Only the value span is replaced; the `STATUS:` prefix with its padding
+    (and a trailing CR of a CRLF file) is preserved byte for byte.
+    """
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError:
+        return data, None
+    match = _head_status_match(text)
+    if match is None:
+        return data, None
+    raw = match.group("value")
+    value = raw.strip()
+    suggested = suggested_status_line(value, dest_cluster)
+    if suggested is None:
+        return data, None
+    start = match.start("value") + (len(raw) - len(raw.lstrip()))
+    end = start + len(value)
+    rewritten = text[:start] + suggested + text[end:]
+    return (rewritten.encode("utf-8"),
+            f"STATUS pulled forward to {dest_cluster!r}: {value!r} -> {suggested!r}")
 
 
 def _decision_readback_gate(source: Path, dest_dir: Path,
@@ -915,6 +990,14 @@ def move_ticket(source: Path | str, dest_dir: Path | str,
     data = source.read_bytes()
     if dry_run:
         return target
+    # STATUS follows the folder in the SAME atomic step (T-20261129-829897821):
+    # `data` stays the byte image of the source for the "source unchanged"
+    # guard, `out` is what the target must contain. The source is never
+    # modified, so a failed move needs no rollback of a STATUS write.
+    out, status_note = data, None
+    pull_cluster = _lifecycle_dest_cluster(source, dest_dir)
+    if pull_cluster is not None and dest_dir.resolve() != source.parent.resolve():
+        out, status_note = _pull_status_forward(data, pull_cluster)
 
     dest_dir.mkdir(parents=True, exist_ok=True)
     flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY | getattr(os, "O_BINARY", 0)
@@ -930,10 +1013,10 @@ def move_ticket(source: Path | str, dest_dir: Path | str,
     written_ok = False
     try:
         with os.fdopen(fd, "wb") as fh:
-            fh.write(data)
+            fh.write(out)
             fh.flush()
             os.fsync(fh.fileno())
-        if target.read_bytes() != data:
+        if target.read_bytes() != out:
             raise RuntimeError(f"post-write verification failed for {target}")
         if source.read_bytes() != data:
             raise RuntimeError(
@@ -955,8 +1038,25 @@ def move_ticket(source: Path | str, dest_dir: Path | str,
             with contextlib.suppress(FileNotFoundError, OSError):
                 target.unlink()
 
-    source.unlink()
-    warning = _status_mismatch_warning(target, _dest_cluster_name(dest_dir))
+    try:
+        source.unlink()
+    except OSError as exc:
+        # Target is complete and verified, the source stays: nothing is lost,
+        # but there are now two copies of one ID, and with a pulled-forward
+        # STATUS they differ, which status_drift cannot see.
+        differ = (" The copies differ only in STATUS (target: pulled forward)."
+                  if out != data else "")
+        raise RuntimeError(
+            f"target written and verified at {target}, but the source could not "
+            f"be removed: {source} ({exc}).{differ} Delete the source copy once "
+            f"it is free (it is redundant), or delete the target and retry the move."
+        ) from exc
+    if status_note:
+        print(status_note, file=sys.stderr)
+    # No warning for a non-lifecycle destination: there is no cluster to
+    # suggest (the INBOX fallback would be wrong advice).
+    warning = (_status_mismatch_warning(target, pull_cluster)
+               if pull_cluster is not None else None)
     if warning:
         print(warning, file=sys.stderr)
     if dest_dir.resolve() != source.parent.resolve():
@@ -1072,6 +1172,23 @@ def mark_delegated(ticket: Path | str, agent: str, *,
     if provenance.stamp not in text:
         text = text.rstrip("\n") + f"\n{provenance.stamp}\n"
     ticket.write_text(text, encoding="utf-8")
+
+
+def release_refusal_hint(reason: str) -> str | None:
+    """Operator guidance for a refused --release-session entry. Pure text:
+    the refusal itself stays exactly as fail-closed as before (nothing is
+    mutated); this only says what to do next instead of just refusing."""
+    if "duplicate ticket ID" in reason:
+        return ("HINT: the same ticket ID exists more than once (the paths are named "
+                "in the message). Keep the one that carries the work, then renumber or "
+                "archive the other copy (e.g. move_ticket(..., new_name=...) with a fresh "
+                "number, or take it out of the queue) and rerun --release-session. "
+                "Nothing was changed.")
+    if "unclaimed name already taken" in reason:
+        return ("HINT: a ticket with the unclaimed name already sits in this folder. "
+                "Compare both files, keep the current one, resolve the other as a "
+                "duplicate, then rerun --release-session. Nothing was changed.")
+    return None
 
 
 def release_claims(base: Path | str, *, host: str,
@@ -1687,6 +1804,9 @@ def _cli(argv: list[str] | None = None) -> int:
             print(f"{label}: {path}")
         for path, reason in refused:
             print(f"REFUSED: {path} -- {reason}")
+            hint = release_refusal_hint(reason)
+            if hint:
+                print(f"  {hint}")
         for path, reason in held:
             print(f"HELD: {path} -- {reason}")
         summary = f"{label} {len(freed)} claim(s) for host {args.host}"
