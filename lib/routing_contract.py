@@ -766,20 +766,26 @@ def _rewrite_then_move(path: Path, text: str, dest_dir: Path | str, new_name: st
     disagreeing whenever the rename was refused (duplicate ID, target name taken;
     T-20261129-362471682). So: (1) dry-run the move, which runs every gate a refusal
     can come from, BEFORE a byte is written; (2) if the real move still fails (a race
-    after the preflight), put the original bytes back, so the file is as it was found.
+    after the preflight), take back OUR write, and only ours: the original bytes go back
+    only while the source still holds exactly what we wrote (a foreign writer's change,
+    the very reason move_ticket aborts with "source changed during move", is never
+    overwritten) and the planned target does not already carry it (a failed source.unlink()
+    after a completed copy must not turn the source back into a conflicting claim).
     """
     try:
         from .ticket_mover import move_ticket
     except ImportError:
         from ticket_mover import move_ticket
 
-    move_ticket(path, dest_dir, new_name=new_name, dry_run=True)
+    planned = move_ticket(path, dest_dir, new_name=new_name, dry_run=True)
     original = path.read_bytes()
-    _atomic_rewrite(path, text)
+    written = text.encode("utf-8")
+    _atomic_write_bytes(path, written)
     try:
         return move_ticket(path, dest_dir, new_name=new_name)
     except BaseException:
-        if path.is_file():  # move_ticket removes the source last, so a surviving source is ours to restore
+        if (path.is_file() and path.read_bytes() == written
+                and not (planned.is_file() and planned.read_bytes() == written)):
             _atomic_write_bytes(path, original)
         raise
 
@@ -951,8 +957,9 @@ def claim_contract(path: Path | str, *, host: str, actor: str, runner: str | Non
         return preview
     if expired:
         # The second rename (dropping the expired .via) must not be refused AFTER the claim is written.
-        move_ticket(path, path.parent, dry_run=True,
-                    new_name=_render_name(view.name.stem, view.name.target, None, host))
+        final_name = _render_name(view.name.stem, view.name.target, None, host)
+        if final_name != active_claim_name:  # no .via to drop: there is no second rename
+            move_ticket(path, path.parent, dry_run=True, new_name=final_name)
     claimed = move_ticket(path, path.parent, new_name=active_claim_name)
     view = load_contract(claimed)
 
@@ -991,7 +998,8 @@ def claim_contract(path: Path | str, *, host: str, actor: str, runner: str | Non
     _atomic_rewrite(claimed, update_fields(view.text, updates, log=log))
     if expired:
         final_name = _render_name(view.name.stem, view.name.target, None, host)
-        claimed = move_ticket(claimed, claimed.parent, new_name=final_name)
+        if final_name != claimed.name:  # an already via-less name needs no second rename
+            claimed = move_ticket(claimed, claimed.parent, new_name=final_name)
     return claimed
 
 

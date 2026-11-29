@@ -1189,3 +1189,75 @@ def test_move_failing_after_preflight_restores_original_bytes(tmp_path, monkeypa
     with pytest.raises(ticket_mover.TicketCollisionError):
         rc.release_contract(claimed, host="HOST-A")
     assert claimed.read_bytes() == before
+
+def test_rollback_never_overwrites_a_foreign_writers_change(tmp_path, monkeypatch):
+    """move_ticket aborts with "source changed during move" when someone else edited the source."""
+    path = make_contract(tmp_path, via="claude")
+    claimed = rc.claim_contract(path, host="HOST-A", actor="worker", runner="claude", resolver=resolver)
+    real_move = ticket_mover.move_ticket
+    foreign = b"foreign writer was here"
+
+    def foreign_edit_move(*args, dry_run=False, **kwargs):
+        if dry_run:
+            return real_move(*args, dry_run=True, **kwargs)
+        Path(args[0]).write_bytes(foreign)
+        raise RuntimeError("source changed during move, aborting without deleting it")
+
+    monkeypatch.setattr(ticket_mover, "move_ticket", foreign_edit_move)
+    with pytest.raises(RuntimeError, match="source changed"):
+        rc.release_contract(claimed, host="HOST-A")
+    assert claimed.read_bytes() == foreign
+
+
+def test_rollback_keeps_source_equal_to_target_when_only_the_unlink_failed(tmp_path, monkeypatch):
+    path = make_contract(tmp_path, via="claude")
+    claimed = rc.claim_contract(path, host="HOST-A", actor="worker", runner="claude", resolver=resolver)
+    real_move = ticket_mover.move_ticket
+
+    def copy_then_unlink_fails(*args, dry_run=False, **kwargs):
+        planned = real_move(*args, dry_run=True, **kwargs)
+        if dry_run:
+            return planned
+        planned.write_bytes(Path(args[0]).read_bytes())  # copy done and verified ...
+        raise PermissionError("source.unlink() refused by a cloud lock")  # ... delete refused
+
+    monkeypatch.setattr(ticket_mover, "move_ticket", copy_then_unlink_fails)
+    with pytest.raises(PermissionError):
+        rc.release_contract(claimed, host="HOST-A")
+    target = claimed.parent / claimed.name.replace(".claim-HOST-A", "")
+    assert claimed.read_bytes() == target.read_bytes()  # not a duplicate with a contradicting claim
+
+
+def test_preflight_runs_before_any_write(tmp_path, monkeypatch):
+    path = make_contract(tmp_path, via="claude")
+    claimed = rc.claim_contract(path, host="HOST-A", actor="worker", runner="claude", resolver=resolver)
+    (claimed.parent / claimed.name.replace(".claim-HOST-A", "")).write_text("occupant", encoding="utf-8")
+
+    def no_write(*_args, **_kwargs):
+        raise AssertionError("ticket written although the rename was refused")
+
+    monkeypatch.setattr(rc, "_atomic_write_bytes", no_write)
+    with pytest.raises(ticket_mover.TicketCollisionError):
+        rc.release_contract(claimed, host="HOST-A")
+
+
+def test_claim_with_refused_second_rename_writes_nothing(tmp_path):
+    """Expired binding: the claim drops .via in a second rename; a taken final name must refuse up front."""
+    path = make_contract(tmp_path, via="claude", binding_ttl=1)
+    before = path.read_bytes()
+    final = path.name.replace(".via-claude", "").replace(".txt", ".claim-HOST-A.txt")
+    (path.parent / final).write_text("occupant", encoding="utf-8")
+    with pytest.raises(ticket_mover.TicketCollisionError):
+        rc.claim_contract(path, host="HOST-A", actor="late", runner="claude",
+                          resolver=resolver, now="2026-08-24T00:00:00Z")
+    assert path.read_bytes() == before
+    assert sorted(p.name for p in path.parent.glob("*claim-HOST-A*")) == [final]
+
+
+def test_claim_of_expired_binding_without_via_needs_no_second_rename(tmp_path):
+    path = make_contract(tmp_path, via="claude", binding_ttl=1)
+    normalized = rc.normalize_expired_binding(path, now="2026-08-24T00:00:00Z")
+    claimed = rc.claim_contract(normalized, host="HOST-A", actor="late",
+                                now="2026-08-24T00:00:00Z")
+    assert claimed.name.endswith(".claim-HOST-A.txt") and ".via-" not in claimed.name
+    assert rc.load_contract(claimed).fields["CLAIMED_BY_HOST"] == "HOST-A"
