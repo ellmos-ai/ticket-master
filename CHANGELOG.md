@@ -4,6 +4,14 @@ All notable changes to ticket-master are documented here.
 
 ## [Unreleased]
 
+### Companion quota floor: unusable `window_minutes` makes a named window unknown (T-20261129-279503568)
+
+- `companion_dispatch._window_kind`: a window that carries `window_minutes` is classified by it alone; when the value is
+  present but unusable (string, NaN, inf, bool) the window is unknown and gets the stricter of both floors,
+  also when it is named `five_hour`/`5h`. Before, such a window fell back to its name and got the five-hour floor. The name
+  decides only when `window_minutes` is absent or `null` (Claude's `five_hour`/`seven_day`). Not reachable from the native
+  sources today (follow-up of the review of #91); test cases in `tests/test_companion_model_quota.py`.
+
 ### Companion quota floor: the threshold belongs to the window (T-20261129-448157321)
 
 - `auditor_bridge._load_thresholds(path, window="five_hour")`: for `seven_day` it reads `thresholds_seven_day` of the

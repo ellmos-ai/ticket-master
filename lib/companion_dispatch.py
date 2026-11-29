@@ -204,13 +204,15 @@ WEEK_MINUTES = 10080
 def _window_kind(name: Any, window: dict[str, Any]) -> str | None:
     """`five_hour`, `seven_day` or None (unknown). The measured length wins: Codex reports its windows as
     `primary`/`secondary` and only `window_minutes` says which one is meant (<= 5 h, >= 7 days). The name is
-    only a fallback when no usable length is given; anything else is unknown (callers fail closed)."""
+    only a fallback when no length is given at all; an unusable length (string, NaN, inf, bool, out of range)
+    and any other name are unknown (callers fail closed)."""
     minutes = window.get("window_minutes")
-    if isinstance(minutes, (int, float)) and not isinstance(minutes, bool) and math.isfinite(minutes):
-        if 0 < minutes <= FIVE_HOUR_MINUTES:
-            return "five_hour"
-        if minutes >= WEEK_MINUTES:
-            return "seven_day"
+    if minutes is not None:  # a length is given: it decides, and when it is unusable the window is unknown
+        if (isinstance(minutes, (int, float)) and not isinstance(minutes, bool) and math.isfinite(minutes)):
+            if 0 < minutes <= FIVE_HOUR_MINUTES:
+                return "five_hour"
+            if minutes >= WEEK_MINUTES:
+                return "seven_day"
         return None
     key = str(name).lower()
     if key in WEEKLY_NAMES:
