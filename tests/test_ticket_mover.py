@@ -697,5 +697,77 @@ class TestStatusRound2(unittest.TestCase):
             self.assertFalse(source.exists())
 
 
+class TestHeaderCrTolerant(unittest.TestCase):
+    """T-20261129-611980682 (H-1 of PR #95): the header ends at the next rule
+    whether the file is LF or CRLF, and starts at `ID:` so a banner + rule above
+    it (4 old SOLVED tickets) is not mistaken for the header end."""
+
+    RULE = "-" * 30
+    BANNER = ("[i] ALTER BANNER.\nKein Handlungsbedarf.\n" + RULE + "\n\n"
+              + "=" * 30 + "\nTICKET\n" + "=" * 30 + "\n")
+    QUOTE = "STATUS: ACTIONABLE (seit 2026-08-01) zitiert im VERLAUF\n"
+
+    def _move(self, text, newline, dest="SOLVED", name="T-20261129-000000040.txt"):
+        tmp = QueueTemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        base = Path(tmp.name)
+        source = base / "ACTIONABLE" / name
+        source.parent.mkdir()
+        raw = text.replace("\n", newline).encode("utf-8")
+        source.write_bytes(raw)
+        err = StringIO()
+        with redirect_stderr(err):
+            target = ticket_mover.move_ticket(source, base / dest)
+        return raw, target.read_bytes(), err.getvalue()
+
+    def _ticket(self, status_line, banner=""):
+        head = "ID:            T-20261129-000000040\nTITEL:         x\n" + status_line
+        return banner + head + self.RULE + "\nVERLAUF / LOG\n" + self.RULE + "\n" + self.QUOTE
+
+    def test_without_head_status_the_log_quote_is_left_alone(self):
+        for newline in ("\n", "\r\n"):
+            with self.subTest(newline=newline):
+                raw, out, err = self._move(self._ticket(""), newline)
+                self.assertEqual(out, raw)
+                self.assertNotIn("STATUS DRIFT", err)
+
+    def test_with_head_status_only_the_head_is_rewritten(self):
+        for newline in ("\n", "\r\n"):
+            with self.subTest(newline=newline):
+                _raw, out, _err = self._move(
+                    self._ticket("STATUS:        ACTIONABLE (seit 2026-08-27)\n"), newline)
+                text = out.decode("utf-8")
+                self.assertIn(f"STATUS:        SOLVED (seit {date.today().isoformat()})", text)
+                self.assertTrue(text.endswith(self.QUOTE.replace("\n", newline)))
+                self.assertEqual(text.count("ACTIONABLE"), 1)  # only the log quote
+
+    def test_banner_above_header_is_not_the_header_end(self):
+        for newline in ("\n", "\r\n"):
+            with self.subTest(newline=newline):
+                _raw, out, err = self._move(
+                    self._ticket("STATUS:        ACTIONABLE (seit 2026-08-27)\n",
+                                 banner=self.BANNER), newline)
+                text = out.decode("utf-8")
+                self.assertIn(f"STATUS:        SOLVED (seit {date.today().isoformat()})", text)
+                self.assertTrue(text.endswith(self.QUOTE.replace("\n", newline)))
+                self.assertNotIn("STATUS DRIFT", err)
+
+    def test_one_head_definition_for_rewrite_and_warning(self):
+        text = self._ticket("", banner=self.BANNER).replace("\n", "\r\n")
+        self.assertIsNone(ticket_mover._head_status_match(text))
+        start, end = ticket_mover._ticket_head_span(text)
+        self.assertTrue(text[start:].startswith("ID:"))
+        self.assertNotIn("VERLAUF", text[start:end])
+
+    def test_legacy_destinations_are_not_lifecycle_targets(self):
+        for dest in ("PENDING", ".USER"):
+            with self.subTest(dest=dest):
+                raw, out, err = self._move(
+                    self._ticket("STATUS:        ACTIONABLE (seit 2026-08-27)\n"), "\n", dest=dest)
+                self.assertEqual(out, raw)
+                self.assertNotIn("STATUS DRIFT", err)
+                self.assertNotIn("pulled forward", err)
+
+
 if __name__ == "__main__":
     unittest.main()
