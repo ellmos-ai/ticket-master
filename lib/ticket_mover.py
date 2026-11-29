@@ -682,22 +682,36 @@ def suggested_status_line(value: str, dest_cluster: str) -> str | None:
     return f"{dest_cluster} (seit {date.today().isoformat()}){free_text}"
 
 
-_HEADER_END_RE = re.compile(r"^-{3,}[ \t]*$", re.MULTILINE)
+# A rule line ends the header. CR-tolerant: 1609 of 2215 live tickets are CRLF
+# and `-----<CR>` must still count (T-20261129-611980682).
+_HEADER_END_RE = re.compile(r"^-{3,}[ \t]*\r?$", re.MULTILINE)
+_HEADER_START_RE = re.compile(r"^ID:", re.MULTILINE)
+
+
+def _ticket_head_span(text: str) -> tuple[int, int]:
+    """(start, end) offsets of the ticket HEADER in `text` -- the single
+    definition shared by the rewrite (`_pull_status_forward`) and the warning
+    (`_status_mismatch_warning`).
+
+    The header runs from the `ID:` line to the next `-----` rule (the one
+    above PROJEKT-ZUORDNUNG / VERLAUF), CR or not. Text above `ID:` (a banner
+    and its rule, as in 4 old SOLVED tickets) is not header. A `STATUS:` line
+    further down (a log entry quoting one) is not the ticket's STATUS and must
+    never be rewritten (T-20261129-829897821). Without an `ID:` line the header
+    starts at 0; without a rule the 4096-char window applies, as for the audit.
+    """
+    window = text[:4096]
+    found = _HEADER_START_RE.search(window)
+    start = found.start() if found else 0
+    end = _HEADER_END_RE.search(window, start)
+    return start, end.start() if end else len(window)
 
 
 def _head_status_match(text: str):
-    """The STATUS line of the ticket HEADER, or None.
-
-    The header ends at the first `-----` rule (the one above VERLAUF / LOG).
-    A `STATUS:` line further down (a log entry quoting one) is not the ticket's
-    STATUS and must never be rewritten (T-20261129-829897821). Without any rule
-    the 4096-char window applies, as for the audit.
-    """
-    head = text[:4096]
-    end = _HEADER_END_RE.search(head)
-    if end is not None:
-        head = head[:end.start()]
-    return _STATUS_LINE_RE.search(head)
+    """The STATUS line of the ticket HEADER, or None. Match offsets are
+    relative to `text`."""
+    start, end = _ticket_head_span(text)
+    return _STATUS_LINE_RE.search(text, start, end)
 
 
 def _lifecycle_dest_cluster(source: Path, dest_dir: Path) -> str | None:
@@ -709,7 +723,11 @@ def _lifecycle_dest_cluster(source: Path, dest_dir: Path) -> str | None:
         from .ticket_writer import _LIFECYCLE_SUBDIRS
     except ImportError:
         from ticket_writer import _LIFECYCLE_SUBDIRS
-    if dest_dir.name.upper() in {n.upper() for n in _LIFECYCLE_SUBDIRS if n}:
+    # PENDING and .USER are legacy aliases, not lifecycle targets: writing
+    # "PENDING (seit ...)" would mint a status the lifecycle no longer uses.
+    legacy = {"PENDING", ".USER"}
+    if dest_dir.name.upper() in {n.upper() for n in _LIFECYCLE_SUBDIRS
+                                 if n and n.upper() not in legacy}:
         return _dest_cluster_name(dest_dir)
     try:
         if dest_dir.resolve() == queue_root(source).resolve():
