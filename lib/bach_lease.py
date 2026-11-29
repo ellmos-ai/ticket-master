@@ -501,6 +501,9 @@ class BachLeaseClient:
             "assigned_to": self.cfg.get("assigned_to") or "TICKET-MASTER",
             "created_by": self.worker_id,
             "category": self.cfg.get("category") or "tickets",
+            # A lease marker is not work: without a repository binding the lead's generic
+            # workers refuse it (repository_unverified) instead of running the title (T-20261129-475993187).
+            "bind_repository": False,
         })
         if status == 409:
             # A conflict on the task itself is an answer, not an outage: never let fail_open skip it.
