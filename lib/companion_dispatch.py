@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import hashlib
 import importlib
-import inspect
 import json
 import math
 import os
@@ -184,45 +183,10 @@ def _check_effort(provider: str, model: str, effort: str, profile: dict[str, Any
                          f"of {model!r} in the canonical role matrix")
 
 
-WRITABLE_ROOTS_KEY = "agent_launcher_writable_roots"
-
-
 def _permission_mode(provider: str) -> str:
     """Codex runs sandboxed in `workspace-write` (writes only in the SDK work tree, no network); `restricted`
     started it without sandbox flags (source review A5). Other providers stay as before."""
     return "workspace-write" if provider == "codex" else "restricted"
-
-
-def _writable_roots(config: dict[str, Any], launcher_module: Any) -> list[str]:
-    """Extra writable directories from the LOCAL config (`agent_launcher_writable_roots`, default none).
-
-    Existing absolute directories only; never a drive root or the home directory. Roots the installed AgentLauncher
-    cannot honor refuse the start instead of silently running narrower or wider than configured."""
-    raw = config.get(WRITABLE_ROOTS_KEY)
-    if raw is None:
-        return []
-    if not isinstance(raw, list):
-        raise ValueError(f"{WRITABLE_ROOTS_KEY} must be a list of absolute directory paths")
-    roots: list[str] = []
-    for item in raw:
-        path = config_paths.resolve_config_path(item)
-        if path is None or not path.is_absolute():
-            raise ValueError(f"{WRITABLE_ROOTS_KEY}: entries must be absolute directory paths: {item!r}")
-        try:
-            resolved = path.resolve(strict=True)
-        except (OSError, RuntimeError) as exc:
-            raise ValueError(f"{WRITABLE_ROOTS_KEY}: not an existing directory: {item!r}") from exc
-        if not resolved.is_dir():
-            raise ValueError(f"{WRITABLE_ROOTS_KEY}: not a directory: {item!r}")
-        if resolved == Path(resolved.anchor) or resolved == Path.home().resolve():
-            raise ValueError(f"{WRITABLE_ROOTS_KEY}: a drive root or the home directory is too broad: {item!r}")
-        if str(resolved) in roots:
-            raise ValueError(f"{WRITABLE_ROOTS_KEY}: duplicate entry: {item!r}")
-        roots.append(str(resolved))
-    if roots and "writable_roots" not in inspect.signature(launcher_module.AgentLauncher.start).parameters:
-        raise ValueError(f"{WRITABLE_ROOTS_KEY} is set but the installed AgentLauncher has no writable_roots "
-                         "parameter; the start would not be confined as configured")
-    return roots
 
 
 def _role_override(profile: dict[str, Any], role: str) -> tuple[str, str] | None:
@@ -784,7 +748,6 @@ def dispatch_companion(session_id: str, admission_file: str | Path, *,
     _validate_admission(admission, claim, profile, provider, model, now, quota_floor=quota_floor)
     if override:
         _check_effort(provider, model, effort, profile)
-    writable_roots = _writable_roots(dispatch_config, launcher_module)
     registry_dir = dispatch_config.get("agent_launcher_registry_dir")
     if registry_dir is None:
         registry_dir = Path.home() / ".agent-launcher" / "registry"
@@ -864,7 +827,6 @@ def dispatch_companion(session_id: str, admission_file: str | Path, *,
                          f"{admission['task_gate']['task_ref']}; on mismatch report "
                          "and stop without taking another task. Then report and stop."),
                 permission_mode=_permission_mode(provider), headless=True,
-                **({"writable_roots": writable_roots} if writable_roots else {}),
                 extra_metadata={"ticket_master_session_id": session_id,
                                 "ticket_master_claim_id": claim["claim_id"],
                                 "ticket_master_role": claim["role"],

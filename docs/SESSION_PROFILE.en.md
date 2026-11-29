@@ -40,11 +40,11 @@ Example: clear the three read-only areas and keep the rest blocked.
     (see `COMPANION_DISPATCH.de.md`);
   - `audit`: two conflicting verdicts in one boot, limits only in the prompt (A10/A11);
 - `umbruch` is **not** blocked: it can be cleared per area. The publication rule lives in the prompt; since A15 `session_boot.py --report` also names
-    `umbruch.mode` (`interactive`/`automation`, `--automation` or `TM_AUTOMATION=1`) as information only, which blocks
-    nothing. In repos with their own deploy step a merge into `main` counts as a delayed publication; changes that
-    need approval do not sit open as a mergeable PR before the approval (branch without a PR or a closed PR).
-    The path is merged and second-reviewed (#87), so `umbruch` may be named in `active_areas`; it is information
-    only and never blocks or publishes anything.
+  `umbruch.mode` (`interactive`/`automation`, `--automation` or `TM_AUTOMATION=1`) as information only, which blocks
+  nothing. In repos with their own deploy step a merge into `main` counts as a delayed publication; changes that
+  need approval do not sit open as a mergeable PR before the approval (branch without a PR or a closed PR).
+  The path is merged and second-reviewed (#87), so `umbruch` may be named in `active_areas`; it is information
+  only and never blocks or publishes anything.
 - Optional `settings.companion.model_matrix` (path string): location of the role matrix `models.local.json` used to
   derive the companion's model class (see `COMPANION_DISPATCH.en.md`); `TM_MODEL_MATRIX` takes precedence.
 - Optional `settings.companion.role_models`: `{taskwriter|tasksolver|maintainer: {"model": str, "effort": str}}`

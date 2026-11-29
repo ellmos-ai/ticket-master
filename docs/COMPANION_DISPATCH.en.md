@@ -9,12 +9,10 @@ rules that operators and agents need most; on any difference the German text win
   (`runtime_compatibility: active`, `companion.enabled: true`). `active_areas` cannot clear it
   (see `SESSION_PROFILE.en.md`).
 - **Mode of the child.** A Codex companion starts in AgentLauncher mode `workspace-write` (writes only in the SDK work
-  tree, network off, no prompts); `restricted` started Codex without sandbox flags and is no longer used for it. Other
-  providers keep `restricted`. Extra writable directories exist only through the local config key
-  `agent_launcher_writable_roots` (list of existing absolute directories, default none; never a drive root or the home
-  directory, no duplicates). Roots the installed AgentLauncher cannot honor (no `writable_roots` parameter) refuse the
-  start before the attempt instead of running narrower or wider than configured. Without an entry the companion can
-  write nothing outside its work tree, not even `~/.taskplan` or repositories.
+  tree and the launcher's standard temp directories, network off, no prompts); `restricted` started Codex without
+  sandbox flags and is no longer used for it. Other providers keep `restricted`. Additional writable directories are
+  not offered (user decision still open): neither `~/.taskplan` nor repositories are writable. Whether Codex really
+  enforces the sandbox on Windows is only proven by the supervised test.
 - **No successful claim, no start, not even natively.** Neither the SDK route nor a native agent spawn may start a
   companion unless `session_boot.py --claim-companion <ID>` returned `pending` for exactly that session ID. If the
   runtime, the configured model, a free slot or a measured quota readback is missing, nothing is acknowledged and
