@@ -1146,3 +1146,46 @@ def test_claim_contract_cli_cannot_be_combined_with_another_operation(tmp_path, 
     assert excinfo.value.code == 2
     assert path.exists()
     assert not list(path.parent.glob("*.claim-*"))
+
+
+def test_release_refused_rename_leaves_claimed_file_byte_identical(tmp_path):
+    """T-20261129-362471682: fields used to be released BEFORE the rename was known to work."""
+    path = make_contract(tmp_path, via="claude")
+    claimed = rc.claim_contract(path, host="HOST-A", actor="worker", runner="claude", resolver=resolver)
+    before = claimed.read_bytes()
+    (claimed.parent / claimed.name.replace(".claim-HOST-A", "")).write_text("occupant", encoding="utf-8")  # unclaimed name is taken
+    for _ in range(2):  # a retry must hit the same refusal, not "only the current claimed host may release"
+        with pytest.raises(ticket_mover.TicketCollisionError):
+            rc.release_contract(claimed, host="HOST-A")
+        assert claimed.read_bytes() == before
+    assert sorted(p.name for p in tmp_path.glob(".*.tmp")) == []
+
+
+def test_complete_refused_move_leaves_claimed_file_byte_identical(tmp_path):
+    path = make_contract(tmp_path, target_kind="exact", target="HOST-A", targets=None)
+    claimed = rc.claim_contract(path, host="HOST-A", actor="worker")
+    rc.record_receipt(claimed, host="HOST-A", receipt=receipt("HOST-A", "sig-a"))
+    before = claimed.read_bytes()
+    solved_dir = tmp_path / "SOLVED"
+    solved_dir.mkdir()
+    (solved_dir / claimed.name.replace(".claim-HOST-A", "")).write_text("occupant", encoding="utf-8")
+    with pytest.raises(ticket_mover.TicketCollisionError):
+        rc.complete_contract(claimed, host="HOST-A", solved_dir=solved_dir)
+    assert claimed.read_bytes() == before
+
+
+def test_move_failing_after_preflight_restores_original_bytes(tmp_path, monkeypatch):
+    path = make_contract(tmp_path, via="claude")
+    claimed = rc.claim_contract(path, host="HOST-A", actor="worker", runner="claude", resolver=resolver)
+    before = claimed.read_bytes()
+    real_move = ticket_mover.move_ticket
+
+    def racing_move(*args, dry_run=False, **kwargs):
+        if dry_run:
+            return real_move(*args, dry_run=True, **kwargs)
+        raise ticket_mover.TicketCollisionError("lost the race")
+
+    monkeypatch.setattr(ticket_mover, "move_ticket", racing_move)
+    with pytest.raises(ticket_mover.TicketCollisionError):
+        rc.release_contract(claimed, host="HOST-A")
+    assert claimed.read_bytes() == before
