@@ -122,6 +122,8 @@ def test_claim_takes_lease_then_renames_and_is_idempotent(tmp_path, lead):
     create = [c for c in lead.calls if c[1] == "/api/tasks"][0][2]
     assert create["source"] == f"ticket:{TID}:ticket-master" and create["assigned_to"] == "TICKET-MASTER"
     assert create["created_by"] == "ticket-master@HOST-A" and create["title"].startswith(TID)
+    # T-20261129-475993187: the lease task must stay out of the generic worker pool.
+    assert create["bind_repository"] is False
     cache = json.loads((tmp_path / "state" / "leases.json").read_text(encoding="utf-8"))
     assert set(cache[TID]) >= {"task_id", "lease_id", "fence"}
     again = claim(tmp_path, claimed)  # same host, already claimed: renews instead of a second create

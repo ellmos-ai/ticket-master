@@ -4,6 +4,14 @@ All notable changes to ticket-master are documented here.
 
 ## [Unreleased]
 
+### BACH lease: lease tasks stay out of the generic worker pool (T-20261129-475993187)
+
+- `bach_lease.BachLeaseClient.acquire`: `POST /api/tasks` sends `bind_repository: false`. Before, the lead bound the
+  lease task to its default repository, its generic workers accepted it as ordinary work and ran the ticket title as a
+  job; each expired or returned lease handed the ticket to the next worker. Without a binding they refuse it
+  (`repository_unverified`). Leads that do not know the field ignore it. Tasks created before this change keep their
+  binding. Test: `tests/test_bach_lease.py::test_claim_takes_lease_then_renames_and_is_idempotent`.
+
 ### Companion quota floor: unusable `window_minutes` makes a named window unknown (T-20261129-279503568)
 
 - `companion_dispatch._window_kind`: a window that carries `window_minutes` is classified by it alone; when the value is
