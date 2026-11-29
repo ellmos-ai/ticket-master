@@ -666,9 +666,9 @@ class TestStatusRound2(unittest.TestCase):
             self.assertIn(b"SOLVED (seit", target.read_bytes())
 
     def test_undecodable_file_cannot_be_rewritten_so_move_still_succeeds(self):
-        """No rewrite possible -> bytes copied unchanged. The decode failure also
-        means there is nothing to warn about at move level (the warning reads with
-        errors=replace); the move itself must not fail."""
+        """No rewrite possible (the bytes do not decode) -> copied unchanged and the move
+        still succeeds. The fallback warning DOES fire: it reads with errors="replace",
+        so it still sees the drifted STATUS line and tells the caller to pull it forward."""
         with QueueTemporaryDirectory() as tmp:
             base = Path(tmp)
             source = base / "ACTIONABLE" / "T-20261129-000000031.txt"
@@ -767,6 +767,65 @@ class TestHeaderCrTolerant(unittest.TestCase):
                 self.assertEqual(out, raw)
                 self.assertNotIn("STATUS DRIFT", err)
                 self.assertNotIn("pulled forward", err)
+
+
+class TestMoverRest(unittest.TestCase):
+    """T-20261129-715321264 (rest of PR #95): a dropped STATUS qualifier is kept in VERLAUF,
+    and _rewrite_then_move refuses instead of moving without a pulled-forward STATUS."""
+
+    RULE = "-" * 30
+
+    def _ticket(self, status):
+        return ("ID:            T-20261129-000000050\nTITEL:         x\n"
+                f"STATUS:        {status}\n{self.RULE}\nVERLAUF / LOG\n{self.RULE}\n"
+                f"2026-11-01  Aufgenommen.\n\n{self.RULE}\nLOESUNG / ERGEBNIS\n<leer>\n")
+
+    def _move(self, status, newline, src="BLOCKED", dest="ACTIONABLE"):
+        tmp = QueueTemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        base = Path(tmp.name)
+        source = base / src / "T-20261129-000000050.txt"
+        source.parent.mkdir()
+        source.write_bytes(self._ticket(status).replace("\n", newline).encode("utf-8"))
+        with redirect_stderr(StringIO()):
+            target = ticket_mover.move_ticket(source, base / dest)
+        return target.read_bytes().decode("utf-8")
+
+    def test_dropped_qualifier_is_written_to_verlauf_in_the_same_move(self):
+        old = "BLOCKED/dependency (T-20261101-000000001 offen) - wartet"
+        for newline in ("\n", "\r\n"):
+            with self.subTest(newline=newline):
+                text = self._move(old, newline)
+                lf = text.replace("\r\n", "\n")
+                self.assertIn(f"STATUS:        ACTIONABLE (seit {date.today().isoformat()}) - wartet", lf)
+                entry = f"nachgezogen; vorher: {old}"
+                self.assertEqual(lf.count(entry), 1)
+                self.assertLess(lf.index("Aufgenommen."), lf.index(entry))
+                self.assertLess(lf.index(entry), lf.index("LOESUNG / ERGEBNIS"))
+                if newline == "\r\n":
+                    self.assertNotIn("\n", text.replace("\r\n", ""))
+
+    def test_no_verlauf_entry_without_a_dropped_qualifier(self):
+        for status in ("BLOCKED/dependency - wartet", "ACTIONABLE (seit 2026-11-01) - x"):
+            with self.subTest(status=status):
+                src = "BLOCKED" if status.startswith("BLOCKED") else "ACTIONABLE"
+                dest = "ACTIONABLE" if src == "BLOCKED" else "SOLVED"
+                self.assertNotIn("nachgezogen", self._move(status, "\n", src=src, dest=dest))
+
+    def test_rewrite_then_move_refuses_a_status_that_would_need_pulling(self):
+        import routing_contract as rc
+        with QueueTemporaryDirectory() as tmp:
+            base = Path(tmp)
+            source = base / "ACTIONABLE" / "T-20261129-000000051.txt"
+            source.parent.mkdir()
+            original = b"STATUS:        ACTIONABLE (seit 2026-08-27)\n"
+            source.write_bytes(original)
+            with self.assertRaises(rc.RoutingContractError):
+                rc._rewrite_then_move(
+                    source, "STATUS:        ACTIONABLE (seit 2026-11-29)\nx\n",
+                    base / "SOLVED", source.name)
+            self.assertEqual(source.read_bytes(), original)
+            self.assertFalse((base / "SOLVED" / source.name).exists())
 
 
 if __name__ == "__main__":

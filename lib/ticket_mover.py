@@ -643,6 +643,11 @@ def _dest_cluster_name(dest_dir: Path) -> str:
     return lifecycle_map.get(dest_dir.name.upper(), _ROOT_ALIAS)
 
 
+# "/subcategory" plus its one optional "(qualifier)"; shared by the proposal and by
+# the VERLAUF note for a dropped qualifier (T-20261129-715321264).
+_SUB_RE = re.compile(r"/[\w-]+(?:[ \t]*(?P<qualifier>\([^)]*\)))?(?P<rest>.*)$", re.DOTALL)
+
+
 def suggested_status_line(value: str, dest_cluster: str) -> str | None:
     """Computes the STATUS value that pulls `value` forward onto
     `dest_cluster`, preserving its free text and dating it today. Shared by
@@ -673,9 +678,9 @@ def suggested_status_line(value: str, dest_cluster: str) -> str | None:
     # SOURCE cluster and go together (T-20261129-829897821, R-1). Without a
     # subcategory only a "(seit ...)" stamp is dropped; any other
     # parenthesis is free text and stays.
-    sub_match = re.match(r"/[\w-]+(?:[ \t]*\([^)]*\))?(.*)$", remainder, re.DOTALL)
+    sub_match = _SUB_RE.match(remainder)
     if sub_match:
-        free_text = sub_match.group(1)
+        free_text = sub_match.group("rest")
     else:
         seit_match = re.match(r"\s*\(seit\s+[\d-]+\)(.*)$", remainder, re.DOTALL)
         free_text = seit_match.group(1) if seit_match else remainder
@@ -782,6 +787,10 @@ def _pull_status_forward(data: bytes, dest_cluster: str) -> tuple[bytes, str | N
     qualifiers ("BLOCKED/quota (gemessen am ...)") are information and stay.
     Only the value span is replaced; the `STATUS:` prefix with its padding
     (and a trailing CR of a CRLF file) is preserved byte for byte.
+
+    A dropped subcategory WITH its qualifier ("BLOCKED/dependency (T-... offen)")
+    is information that would otherwise exist only in the stderr note: the old
+    STATUS goes into VERLAUF in this same rewrite (T-20261129-715321264).
     """
     try:
         text = data.decode("utf-8")
@@ -798,6 +807,17 @@ def _pull_status_forward(data: bytes, dest_cluster: str) -> tuple[bytes, str | N
     start = match.start("value") + (len(raw) - len(raw.lstrip()))
     end = start + len(value)
     rewritten = text[:start] + suggested + text[end:]
+    sub = _SUB_RE.match(value[_STATUS_CLUSTER_RE.match(value).end():])
+    if sub and sub.group("qualifier"):
+        try:
+            from .ticket_note import insert_verlauf_entry
+        except ImportError:
+            from ticket_note import insert_verlauf_entry
+        eol = "\r\n" if "\r\n" in rewritten else "\n"
+        entry = (f"{date.today().isoformat()}  STATUS beim Verschieben nach "
+                 f"{dest_cluster} nachgezogen; vorher: {value}")
+        rewritten = insert_verlauf_entry(
+            rewritten.replace("\r\n", "\n"), entry).replace("\n", eol)
     return (rewritten.encode("utf-8"),
             f"STATUS pulled forward to {dest_cluster!r}: {value!r} -> {suggested!r}")
 

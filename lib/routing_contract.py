@@ -782,15 +782,25 @@ def _rewrite_then_move(path: Path, text: str, dest_dir: Path | str, new_name: st
     next to a completed target. Chosen over comparing against the transformed bytes because
     that would need move_ticket's rewrite result here (a second copy of its logic); the
     invariant is cheap to keep and covered by test_rewrite_then_move_keeps_status_invariant.
+
+    FAIL CLOSED (T-20261129-715321264): the invariant is enforced, not trusted. The same
+    `_pull_status_forward` that move_ticket applies is run on `text` first; if it would still
+    change anything, RoutingContractError is raised before a byte is written or moved.
     """
     try:
-        from .ticket_mover import move_ticket
+        from .ticket_mover import _lifecycle_dest_cluster, _pull_status_forward, move_ticket
     except ImportError:
-        from ticket_mover import move_ticket
+        from ticket_mover import _lifecycle_dest_cluster, _pull_status_forward, move_ticket
 
     planned = move_ticket(path, dest_dir, new_name=new_name, dry_run=True)
     original = path.read_bytes()
     written = text.encode("utf-8")
+    pull_cluster = _lifecycle_dest_cluster(path, planned.parent)
+    if (pull_cluster is not None and planned.parent.resolve() != path.parent.resolve()
+            and _pull_status_forward(written, pull_cluster)[0] != written):
+        raise RoutingContractError(
+            f"refusing to move {path.name} to {planned.parent.name}: its STATUS does not "
+            f"name the destination cluster {pull_cluster!r}; nothing was written or moved")
     _atomic_write_bytes(path, written)
     try:
         return move_ticket(path, dest_dir, new_name=new_name)
