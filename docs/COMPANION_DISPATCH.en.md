@@ -42,7 +42,8 @@ rules that operators and agents need most; on any difference the German text win
   minutes, the weekly window): up to 300 minutes uses the five-hour threshold, 10080 or more
   `thresholds_seven_day.sparmodus_used_pct` of that file (a missing section or key falls back to the hook's weekly
   defaults 80/97, not to the five-hour value). The names `five_hour`/`5h` and `seven_day`/`7d`/`weekly` (Claude) count
-  only without a usable `window_minutes`. A window that cannot be classified and the top-level `remaining_percent` must
+  only when `window_minutes` is absent; a present but unusable `window_minutes` (string, NaN, inf, bool) makes the window
+  unknown. A window that cannot be classified and the top-level `remaining_percent` must
   exceed the stricter of both floors.
 - Only the native `companion_ack` verifier turns a start into `accepted`; a launcher exit code or free text does not.
   On `pending-reconcile` inspect the attempt and the registry process; never start the same claim again.

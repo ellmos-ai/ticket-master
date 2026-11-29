@@ -293,6 +293,11 @@ def _first_slot_is(first, second, five_hour_left, seven_day_left):
     _case({"mystery": _slot(30, 0)}, False), _case({"mystery": _slot(30, True)}, False),
     _case({"mystery": _slot(30, "10080")}, False), _case({"mystery": _slot(30, None)}, False),
     _case({"five_hour": 90}, False, top=30), _case({"five_hour": 90}, True, top=45),
+    # a named window with a present but unusable window_minutes is unknown, not "named": stricter floor
+    *[_case({name: _slot(30, bad)}, False)
+      for name in ("five_hour", "5h", "seven_day") for bad in ("300", "10080", float("nan"), float("inf"), True)],
+    # window_minutes None counts as absent: the name still decides (5h floor 20 -> 30 % is enough, 7d floor 40 is not)
+    _case({"five_hour": _slot(30, None)}, True), _case({"seven_day": _slot(30, None)}, False),
 ])
 def test_window_classification_is_by_minutes_and_unknown_windows_are_fail_closed(tmp_path, monkeypatch, windows,
                                                                                 top, ok):
