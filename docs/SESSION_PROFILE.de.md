@@ -41,12 +41,12 @@ Beispiel: Die drei lesenden Bereiche freigeben, den Rest gesperrt lassen.
   - `companion`: startet Agenten und braucht AgentLauncher, Workroot und ein TASKPLAN-Rollenmodell
     (siehe `COMPANION_DISPATCH.de.md`);
   - `audit`: zwei widersprüchliche Verdikte im Boot und Limits nur im Prompt (A10/A11);
-  - (`umbruch` ist per Bereich freischaltbar, siehe unten.) Die Veröffentlichungsregel steht im Prompt; `session_boot.py --report` nennt seit A15 zusätzlich
-    `umbruch.mode` (`interactive`/`automation`, `--automation` oder `TM_AUTOMATION=1`) als reine Auskunft, die nichts
-    sperrt. Ein Merge nach `main` gilt bei Repos mit eigenem Deploy-Schritt als verzögerte Veröffentlichung;
-    freigabepflichtige Änderungen liegen vor dem Ja nicht als mergebarer PR offen (Branch ohne PR oder
-    geschlossener PR). Der Weg ist gemergt und zweitgeprüft (#87); `umbruch` darf deshalb in `active_areas` stehen, es ist
-    reine Auskunft und sperrt oder veröffentlicht nichts.
+- `umbruch` ist **nicht** gesperrt, sondern per Bereich freischaltbar. Die Veröffentlichungsregel steht im Prompt; `session_boot.py --report` nennt seit A15 zusätzlich
+  `umbruch.mode` (`interactive`/`automation`, `--automation` oder `TM_AUTOMATION=1`) als reine Auskunft, die nichts
+  sperrt. Ein Merge nach `main` gilt bei Repos mit eigenem Deploy-Schritt als verzögerte Veröffentlichung;
+  freigabepflichtige Änderungen liegen vor dem Ja nicht als mergebarer PR offen (Branch ohne PR oder
+  geschlossener PR). Der Weg ist gemergt und zweitgeprüft (#87); `umbruch` darf deshalb in `active_areas` stehen, es ist
+  reine Auskunft und sperrt oder veröffentlicht nichts.
 - Optionales Feld `settings.companion.model_matrix` (Pfadzeichenkette): Ort der Rollen-Matrix `models.local.json`
   für die abgeleitete Modellklasse des Companions (siehe `COMPANION_DISPATCH.de.md`); `TM_MODEL_MATRIX` hat Vorrang.
 - Optionales Feld `settings.companion.role_models`: `{taskwriter|tasksolver|maintainer: {"model": str, "effort": str}}`

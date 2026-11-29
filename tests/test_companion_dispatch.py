@@ -171,7 +171,7 @@ def test_bound_dispatch_uses_taskplan_role_prompt_config_and_existing_ack(tmp_pa
     assert kwargs["provider"] == "codex" and kwargs["model"] == "gpt-6-luna"
     assert kwargs["prompt_file"] == tmp_path / "TASKWRITER.txt"
     assert "T-20261025-123456789" in kwargs["request"]
-    assert kwargs["headless"] is True and kwargs["permission_mode"] == "restricted"
+    assert kwargs["headless"] is True and kwargs["permission_mode"] == "workspace-write"
     assert kwargs["extra_metadata"] == {
         "ticket_master_session_id": "test-session",
         "ticket_master_claim_id": claim["claim_id"],

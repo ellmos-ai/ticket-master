@@ -4,6 +4,17 @@ All notable changes to ticket-master are documented here.
 
 ## [Unreleased]
 
+### Companion: Codex child runs in `workspace-write` (T-20261129-312552690, source review A5)
+
+- `companion_dispatch`: the AgentLauncher child of a Codex companion starts with `permission_mode="workspace-write"`
+  (writes only in the SDK work tree, network off, no prompts) instead of `restricted`, which started Codex without
+  sandbox flags. Other providers stay `restricted`.
+- No key for extra writable directories: that is a rights decision that is still open. Writes are limited to the SDK
+  work tree and the launcher's standard temp directories (negative control in
+  `tests/test_companion_workspace_write.py`, incl. the real launcher argv where `agent_launcher` is importable).
+- Docs (DE/EN) describe the mode; `umbruch` is no longer listed
+  under "blocked until" in `SESSION_PROFILE.*.md` (#89 review follow-up).
+
 ### Session profile: `umbruch` can be cleared per area (T-20261129-312552690)
 
 - `session_profile.AREA_ACTIVATABLE` now includes `umbruch`: since A15 (#87, merged and second-reviewed) it is

@@ -183,6 +183,12 @@ def _check_effort(provider: str, model: str, effort: str, profile: dict[str, Any
                          f"of {model!r} in the canonical role matrix")
 
 
+def _permission_mode(provider: str) -> str:
+    """Codex runs sandboxed in `workspace-write` (writes only in the SDK work tree, no network); `restricted`
+    started it without sandbox flags (source review A5). Other providers stay as before."""
+    return "workspace-write" if provider == "codex" else "restricted"
+
+
 def _role_override(profile: dict[str, Any], role: str) -> tuple[str, str] | None:
     """(model, effort) from `settings.companion.role_models` for this role, validated by session_profile."""
     entry = (profile.get("settings", {}).get("companion", {}).get("role_models") or {}).get(role)
@@ -820,7 +826,7 @@ def dispatch_companion(session_id: str, admission_file: str | Path, *,
                          f"selector result to preflight task reference "
                          f"{admission['task_gate']['task_ref']}; on mismatch report "
                          "and stop without taking another task. Then report and stop."),
-                permission_mode="restricted", headless=True,
+                permission_mode=_permission_mode(provider), headless=True,
                 extra_metadata={"ticket_master_session_id": session_id,
                                 "ticket_master_claim_id": claim["claim_id"],
                                 "ticket_master_role": claim["role"],
