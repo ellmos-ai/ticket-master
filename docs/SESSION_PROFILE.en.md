@@ -14,7 +14,7 @@ and the **technical clearance** (`runtime_compatibility`). An area runs only if 
 |---|---|
 | `runtime_compatibility: "pending"` (default) | Every area is off; the wish stays stored. |
 | `runtime_compatibility: "active"` | Every requested area is on (unchanged). |
-| `active_areas: ["attention", ...]` (optional) | Under `pending`, lifts the block only for the named read-only areas. An area then runs if it is named **and** requested in `settings` with `enabled: true`. |
+| `active_areas: ["attention", ...]` (optional) | Under `pending`, lifts the block only for the named read-only and report-only areas (`approval_routing`, `decision_draw`, `attention`, `umbruch`). An area then runs if it is named **and** requested in `settings` with `enabled: true`. |
 
 Example: clear the three read-only areas and keep the rest blocked.
 
@@ -32,18 +32,19 @@ Example: clear the three read-only areas and keep the rest blocked.
 - Without `active_areas` a profile behaves exactly as before (`pending` blocks everything).
 - `active_areas` must be a list of unique, exactly spelled area names. Unknown names, case variants, duplicates,
   non-strings (including nested lists, objects, numbers) and non-lists are an error (`invalid active_areas`); the profile does not load and nothing runs.
-- **Only the three read-only areas** (`approval_routing`, `decision_draw`, `attention`) can be cleared per area.
-  `companion`, `audit` and `umbruch` are invalid there and reachable only through the global
+- **Only the three read-only areas and the report-only `umbruch`** (`approval_routing`, `decision_draw`, `attention`,
+  `umbruch`) can be cleared per area. `companion` and `audit` are invalid there and reachable only through the global
   `runtime_compatibility: "active"`. Blocked until their conditions from the source review (T-20261128-112752739)
   are met:
   - `companion`: starts agents and needs the AgentLauncher, a work root and a TASKPLAN role model
     (see `COMPANION_DISPATCH.de.md`);
   - `audit`: two conflicting verdicts in one boot, limits only in the prompt (A10/A11);
-  - `umbruch`: the publication rule lives in the prompt; since A15 `session_boot.py --report` also names
+  - (`umbruch` can be cleared per area, see below.) The publication rule lives in the prompt; since A15 `session_boot.py --report` also names
     `umbruch.mode` (`interactive`/`automation`, `--automation` or `TM_AUTOMATION=1`) as information only, which blocks
     nothing. In repos with their own deploy step a merge into `main` counts as a delayed publication; changes that
     need approval do not sit open as a mergeable PR before the approval (branch without a PR or a closed PR).
-    `umbruch` stays blocked per area until this path has had its second review.
+    The path is merged and second-reviewed (#87), so `umbruch` may be named in `active_areas`; it is information
+    only and never blocks or publishes anything.
 - Optional `settings.companion.model_matrix` (path string): location of the role matrix `models.local.json` used to
   derive the companion's model class (see `COMPANION_DISPATCH.en.md`); `TM_MODEL_MATRIX` takes precedence.
 - Optional `settings.companion.role_models`: `{taskwriter|tasksolver|maintainer: {"model": str, "effort": str}}`
