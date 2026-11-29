@@ -39,6 +39,7 @@ except ImportError:
 
 __all__ = [
     "append_ticket_note",
+    "insert_verlauf_entry",
     "update_ticket_note",
 ]
 
@@ -63,6 +64,23 @@ def _heartbeat_lease(ticket_name: str) -> None:
                 print(f"WARNING: lease for {_id} not renewed: {message}", file=sys.stderr)
     except Exception as exc:  # noqa: BLE001 - heartbeat must never break note writing
         print(f"WARNING: lease heartbeat skipped ({type(exc).__name__})", file=sys.stderr)
+
+
+def insert_verlauf_entry(text: str, entry: str) -> str:
+    """Insert `entry` into the VERLAUF part of LF-normalised ticket `text`: before the
+    LOESUNG block, else before the closing delimiter, else at the end. Pure; shared by
+    update_ticket_note and ticket_mover (a STATUS qualifier dropped on a cluster change)."""
+    loesung_match = _LOESUNG_BLOCK_RE.search(text)
+    if loesung_match is not None:
+        insert_pos = loesung_match.start()
+    else:
+        closing_match = _CLOSING_DELIM_RE.search(text)
+        if closing_match is None:
+            return text.rstrip("\n") + f"\n{entry}\n"
+        insert_pos = closing_match.start()
+    before = text[:insert_pos].rstrip("\n")
+    after = text[insert_pos:].lstrip("\n")
+    return f"{before}\n{entry}\n\n{after}"
 
 
 def update_ticket_note(
@@ -144,26 +162,7 @@ def update_ticket_note(
             first_line = f"{d}  {first_line}"
         formatted_entry = "\n".join([first_line, *lines[1:]])
 
-        # Locate LOESUNG / SOLUTION block
-        loesung_match = _LOESUNG_BLOCK_RE.search(normalized_text)
-        if loesung_match is not None:
-            insert_pos = loesung_match.start()
-            before = normalized_text[:insert_pos].rstrip("\n")
-            after = normalized_text[insert_pos:].lstrip("\n")
-            normalized_text = f"{before}\n{formatted_entry}\n\n{after}"
-        else:
-            # Fallback: search for closing delimiter (e.g. ====================)
-            closing_match = _CLOSING_DELIM_RE.search(normalized_text)
-            if closing_match is not None:
-                insert_pos = closing_match.start()
-                before = normalized_text[:insert_pos].rstrip("\n")
-                after = normalized_text[insert_pos:].lstrip("\n")
-                normalized_text = f"{before}\n{formatted_entry}\n\n{after}"
-            else:
-                # Ultimate fallback: append to end of file
-                normalized_text = (
-                    normalized_text.rstrip("\n") + f"\n{formatted_entry}\n"
-                )
+        normalized_text = insert_verlauf_entry(normalized_text, formatted_entry)
         verlauf_appended = True
 
     # Reconstitute target newline and byte encoding
