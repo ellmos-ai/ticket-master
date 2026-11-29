@@ -4,6 +4,17 @@ All notable changes to ticket-master are documented here.
 
 ## [Unreleased]
 
+### Companion quota floor: the threshold belongs to the window (T-20261129-448157321)
+
+- `auditor_bridge._load_thresholds(path, window="five_hour")`: for `seven_day` it reads `thresholds_seven_day` of the
+  budget guard config and falls back per key to the five-hour value (`thresholds`, then the defaults). The default call
+  and the audit gate (`spar_gate`) are unchanged.
+- `companion_dispatch`: provider windows named `seven_day`, `7d` or `weekly` are measured against the seven-day floor
+  (`100 - thresholds_seven_day.sparmodus_used_pct`), every other value (top-level `remaining_percent`, other window names)
+  against the five-hour floor, as before. With today's config both values are 80, so nothing changes in practice; the
+  refusal message names the seven-day floor when it differs.
+- Tests in `tests/test_companion_model_quota.py` (5h 80 / 7d 60, fallback with a missing section or key, other window names).
+
 ### Companion: Codex child runs in `workspace-write` (T-20261129-312552690, source review A5)
 
 - `companion_dispatch`: the AgentLauncher child of a Codex companion starts with `permission_mode="workspace-write"`

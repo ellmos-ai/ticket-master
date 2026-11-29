@@ -102,15 +102,19 @@ def _read_json(path: str | Path | None) -> Any | None:
         return None
 
 
-def _load_thresholds(path: str | Path | None) -> dict[str, float]:
+def _load_thresholds(path: str | Path | None, window: str = "five_hour") -> dict[str, float]:
+    """Thresholds of the budget guard for one window. `five_hour` (default) reads `thresholds`;
+    `seven_day` reads `thresholds_seven_day` and falls back per key to the five-hour value."""
     merged = dict(DEFAULT_THRESHOLDS)
     data = _read_json(path)
-    thresholds = data.get("thresholds") if isinstance(data, dict) else None
-    if isinstance(thresholds, dict):
-        for key in DEFAULT_THRESHOLDS:
-            value = thresholds.get(key)
-            if isinstance(value, (int, float)) and not isinstance(value, bool):
-                merged[key] = value
+    sections = ["thresholds"] + (["thresholds_seven_day"] if window == "seven_day" else [])
+    for section in sections:
+        thresholds = data.get(section) if isinstance(data, dict) else None
+        if isinstance(thresholds, dict):
+            for key in DEFAULT_THRESHOLDS:
+                value = thresholds.get(key)
+                if isinstance(value, (int, float)) and not isinstance(value, bool):
+                    merged[key] = value
     return merged
 
 

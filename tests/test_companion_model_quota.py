@@ -176,6 +176,80 @@ def test_floor_uses_the_same_loader_and_defaults_as_the_audit_gate(tmp_path, mon
     assert auditor_bridge.DEFAULT_THRESHOLDS["sparmodus_used_pct"] == 80
     seen = []
     real = auditor_bridge._load_thresholds
-    monkeypatch.setattr(auditor_bridge, "_load_thresholds", lambda path: seen.append(path) or real(path))
+    monkeypatch.setattr(auditor_bridge, "_load_thresholds", lambda path, window="five_hour": seen.append(path) or real(path, window))
     assert dispatch._quota_floor({}) == 100 - auditor_bridge.DEFAULT_THRESHOLDS["sparmodus_used_pct"]
     assert seen, "the audit loader was not used"
+
+
+# ---- A7 follow-up: the threshold belongs to the window (5h vs seven-day) -------------------------
+
+def _thresholds_file(tmp_path, five_hour=None, seven_day=None):
+    data = {}
+    if five_hour is not None:
+        data["thresholds"] = five_hour
+    if seven_day is not None:
+        data["thresholds_seven_day"] = seven_day
+    path = tmp_path / "token_budget_config.json"
+    path.write_text(json.dumps(data), encoding="utf-8")
+    return path
+
+
+def test_loader_reads_the_seven_day_section_for_the_seven_day_window(tmp_path):
+    path = _thresholds_file(tmp_path, {"sparmodus_used_pct": 80}, {"sparmodus_used_pct": 60})
+    assert auditor_bridge._load_thresholds(path)["sparmodus_used_pct"] == 80
+    assert auditor_bridge._load_thresholds(path, "five_hour")["sparmodus_used_pct"] == 80
+    assert auditor_bridge._load_thresholds(path, "seven_day")["sparmodus_used_pct"] == 60
+
+
+def test_seven_day_falls_back_to_the_five_hour_value_per_key(tmp_path):
+    # section missing -> 5h value; key missing inside the section -> 5h value for that key only
+    path = _thresholds_file(tmp_path, {"sparmodus_used_pct": 50, "notaus_used_pct": 70})
+    assert auditor_bridge._load_thresholds(path, "seven_day") == {"sparmodus_used_pct": 50, "notaus_used_pct": 70}
+    path = _thresholds_file(tmp_path, {"sparmodus_used_pct": 50, "notaus_used_pct": 70}, {"notaus_used_pct": 95})
+    assert auditor_bridge._load_thresholds(path, "seven_day") == {"sparmodus_used_pct": 50, "notaus_used_pct": 95}
+
+
+def test_seven_day_without_any_file_uses_the_defaults(tmp_path):
+    assert auditor_bridge._load_thresholds(tmp_path / "none.json", "seven_day") == auditor_bridge.DEFAULT_THRESHOLDS
+
+
+def _with_windows(admission, **windows):
+    quota = admission["quota"]["readback"]
+    quota["windows"] = {key: {"remaining_percent": value} for key, value in windows.items()}
+    admission["quota"]["sha256"] = dispatch._digest(quota)
+    return admission
+
+
+def _weekly_config(tmp_path, monkeypatch, five_hour, seven_day):
+    claim, calls, config = _fixture(tmp_path, monkeypatch)
+    config["thresholds_path"] = str(_thresholds_file(tmp_path, {"sparmodus_used_pct": five_hour},
+                                                     None if seven_day is None else {"sparmodus_used_pct": seven_day}))
+    monkeypatch.setattr(session_boot, "companion_ack", lambda *a, **k: {"acceptance_evidence": {"pid": 1}})
+    return claim, calls, config
+
+
+@pytest.mark.parametrize("five_hour_left, seven_day_left, ok", [
+    (25, 45, True),    # 5h floor 20, 7d floor 40: both above
+    (25, 35, False),   # 7d left 35 is not above its own floor 40 (it would pass the 5h floor of 20)
+    (15, 90, False),   # 5h left 15 is not above its floor 20
+])
+def test_each_window_is_measured_against_its_own_floor(tmp_path, monkeypatch, five_hour_left, seven_day_left, ok):
+    claim, calls, config = _weekly_config(tmp_path, monkeypatch, five_hour=80, seven_day=60)
+    admission = _with_windows(_admission(claim), five_hour=five_hour_left, seven_day=seven_day_left)
+    if ok:
+        assert _run(tmp_path, claim, config, admission)["status"] == "accepted"
+    else:
+        with pytest.raises(ValueError, match="sparmodus floor"):
+            _run(tmp_path, claim, config, admission)
+        assert calls == []
+
+
+def test_missing_seven_day_threshold_means_the_five_hour_floor_for_the_weekly_window(tmp_path, monkeypatch):
+    claim, calls, config = _weekly_config(tmp_path, monkeypatch, five_hour=80, seven_day=None)
+    assert _run(tmp_path, claim, config, _with_windows(_admission(claim), five_hour=25, seven_day=25))["status"] == "accepted"
+
+
+def test_windows_with_other_names_keep_the_five_hour_floor(tmp_path, monkeypatch):
+    claim, calls, config = _weekly_config(tmp_path, monkeypatch, five_hour=80, seven_day=60)
+    admission = _with_windows(_admission(claim), primary=25, secondary=30)
+    assert _run(tmp_path, claim, config, admission)["status"] == "accepted"
