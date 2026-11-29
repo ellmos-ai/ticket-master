@@ -14,7 +14,7 @@ und die **technische Freigabe** (`runtime_compatibility`). Ein Bereich läuft nu
 |---|---|
 | `runtime_compatibility: "pending"` (Standard) | Alle Bereiche sind abgeschaltet, der Wunsch bleibt gespeichert. |
 | `runtime_compatibility: "active"` | Alle gewünschten Bereiche sind frei (unverändert wie bisher). |
-| `active_areas: ["attention", ...]` (optional) | Hebt unter `pending` die Sperre nur für die genannten lesenden Bereiche auf. Ein Bereich läuft dann, wenn er genannt **und** in `settings` mit `enabled: true` gewünscht ist. |
+| `active_areas: ["attention", ...]` (optional) | Hebt unter `pending` die Sperre nur für die genannten lesenden und reinen Auskunftsbereiche auf (`approval_routing`, `decision_draw`, `attention`, `umbruch`). Ein Bereich läuft dann, wenn er genannt **und** in `settings` mit `enabled: true` gewünscht ist. |
 
 Beispiel: Die drei lesenden Bereiche freigeben, den Rest gesperrt lassen.
 
@@ -34,18 +34,19 @@ Beispiel: Die drei lesenden Bereiche freigeben, den Rest gesperrt lassen.
   Groß-/Kleinvarianten, Duplikate, Nicht-Zeichenketten (auch verschachtelte Listen, Objekte, Zahlen) und
   Nicht-Listen sind ein Fehler
   (`invalid active_areas`), das Profil wird nicht geladen, nichts läuft.
-- **Nur die drei lesenden Bereiche** (`approval_routing`, `decision_draw`, `attention`) sind per Bereich
-  freischaltbar. `companion`, `audit` und `umbruch` sind dort ungültig und nur über das globale
+- **Nur die drei lesenden Bereiche und das reine Auskunftsfeld `umbruch`** (`approval_routing`, `decision_draw`,
+  `attention`, `umbruch`) sind per Bereich freischaltbar. `companion` und `audit` sind dort ungültig und nur über das globale
   `runtime_compatibility: "active"` erreichbar. Gesperrt bis ihre Auflagen aus dem Source-Review
   (T-20261128-112752739) erfüllt sind:
   - `companion`: startet Agenten und braucht AgentLauncher, Workroot und ein TASKPLAN-Rollenmodell
     (siehe `COMPANION_DISPATCH.de.md`);
   - `audit`: zwei widersprüchliche Verdikte im Boot und Limits nur im Prompt (A10/A11);
-  - `umbruch`: Veröffentlichungsregel steht im Prompt; `session_boot.py --report` nennt seit A15 zusätzlich
+  - (`umbruch` ist per Bereich freischaltbar, siehe unten.) Die Veröffentlichungsregel steht im Prompt; `session_boot.py --report` nennt seit A15 zusätzlich
     `umbruch.mode` (`interactive`/`automation`, `--automation` oder `TM_AUTOMATION=1`) als reine Auskunft, die nichts
     sperrt. Ein Merge nach `main` gilt bei Repos mit eigenem Deploy-Schritt als verzögerte Veröffentlichung;
     freigabepflichtige Änderungen liegen vor dem Ja nicht als mergebarer PR offen (Branch ohne PR oder
-    geschlossener PR). Per Bereich bleibt `umbruch` bis zur Zweitprüfung dieses Wegs gesperrt.
+    geschlossener PR). Der Weg ist gemergt und zweitgeprüft (#87); `umbruch` darf deshalb in `active_areas` stehen, es ist
+    reine Auskunft und sperrt oder veröffentlicht nichts.
 - Optionales Feld `settings.companion.model_matrix` (Pfadzeichenkette): Ort der Rollen-Matrix `models.local.json`
   für die abgeleitete Modellklasse des Companions (siehe `COMPANION_DISPATCH.de.md`); `TM_MODEL_MATRIX` hat Vorrang.
 - Optionales Feld `settings.companion.role_models`: `{taskwriter|tasksolver|maintainer: {"model": str, "effort": str}}`

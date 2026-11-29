@@ -4,6 +4,13 @@ All notable changes to ticket-master are documented here.
 
 ## [Unreleased]
 
+### Session profile: `umbruch` can be cleared per area (T-20261129-312552690)
+
+- `session_profile.AREA_ACTIVATABLE` now includes `umbruch`: since A15 (#87, merged and second-reviewed) it is
+  report-only (`umbruch.mode`, rule text) and blocks or publishes nothing, so `active_areas` may name it under
+  `runtime_compatibility: pending`. `companion` and `audit` stay rejected per area (they start agents / open source-review
+  conditions A10/A11) and remain reachable only through the global `active`. Error text, docs (DE/EN) and tests updated.
+
 ### Companion: per-role model and effort (T-20261128-991482286, source review A4)
 
 - New profile field `settings.companion.role_models` (`{taskwriter|tasksolver|maintainer: {"model", "effort"}}`,

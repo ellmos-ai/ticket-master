@@ -63,9 +63,9 @@ def test_global_active_still_enables_everything(tmp_path, monkeypatch):
 @pytest.mark.parametrize("bad", [
     ["companion"],                  # blocked: needs AgentLauncher, workroot, role model
     ["audit"],                      # blocked until source review A10/A11 are met
-    ["umbruch"],                    # blocked until source review A15 is met
     ["approval_routing", "companion"],
     ["attention", "audit"],
+    ["umbruch", "companion"], ["umbruch", "audit"],   # umbruch alone is fine, never together with a blocked area
     [["attention"]], [{}], [[]], [1.5], [3], [{"attention": 1}],  # unhashable/non-str elements: no traceback
     ["Attention"],                  # case variant
     ["attention "],                 # whitespace variant
@@ -92,6 +92,27 @@ def test_audit_and_umbruch_stay_off_with_read_areas_active(tmp_path, monkeypatch
     result = _effective(tmp_path, monkeypatch, active_areas=READ_AREAS)
     assert result["settings"]["audit"]["enabled"] is False
     assert result["settings"]["umbruch"]["enabled"] is False
+
+
+def test_umbruch_can_be_cleared_per_area_and_only_it(tmp_path, monkeypatch):
+    """A15 (#87) is merged and second-reviewed: the report-only umbruch area may lift the pending block alone."""
+    result = _effective(tmp_path, monkeypatch, active_areas=READ_AREAS + ["umbruch"])
+    assert _enabled(result) == set(READ_AREAS) | {"umbruch"}
+    assert result["active_areas"] == READ_AREAS + ["umbruch"]
+    assert result["settings"]["audit"]["enabled"] is False        # still blocked per area
+    assert result["settings"]["companion"]["enabled"] is False    # still blocked per area
+
+
+def test_umbruch_per_area_clearance_needs_the_profile_to_request_it(tmp_path, monkeypatch):
+    result = _effective(tmp_path, monkeypatch, active_areas=["umbruch"], enabled=("attention",))
+    assert result["settings"]["umbruch"]["enabled"] is False
+
+
+def test_companion_claim_stays_disabled_with_umbruch_active(tmp_path, monkeypatch):
+    profile = _write(tmp_path / "p.json", active_areas=READ_AREAS + ["umbruch"])
+    monkeypatch.setenv("TM_SESSION_PROFILE", str(profile))
+    monkeypatch.setattr(session_boot, "_capacity_root", lambda: tmp_path)
+    assert session_boot.companion_claim("session-one", config={})["status"] == "disabled"
 
 
 def test_audit_umbruch_companion_still_work_through_global_active(tmp_path, monkeypatch):
