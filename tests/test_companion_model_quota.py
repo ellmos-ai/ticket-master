@@ -176,6 +176,134 @@ def test_floor_uses_the_same_loader_and_defaults_as_the_audit_gate(tmp_path, mon
     assert auditor_bridge.DEFAULT_THRESHOLDS["sparmodus_used_pct"] == 80
     seen = []
     real = auditor_bridge._load_thresholds
-    monkeypatch.setattr(auditor_bridge, "_load_thresholds", lambda path: seen.append(path) or real(path))
+    monkeypatch.setattr(auditor_bridge, "_load_thresholds", lambda path, window="five_hour": seen.append(path) or real(path, window))
     assert dispatch._quota_floor({}) == 100 - auditor_bridge.DEFAULT_THRESHOLDS["sparmodus_used_pct"]
     assert seen, "the audit loader was not used"
+
+
+# ---- A7 follow-up: the threshold belongs to the window (5h vs seven-day) -------------------------
+
+def _thresholds_file(tmp_path, five_hour=None, seven_day=None):
+    data = {}
+    if five_hour is not None:
+        data["thresholds"] = five_hour
+    if seven_day is not None:
+        data["thresholds_seven_day"] = seven_day
+    path = tmp_path / "token_budget_config.json"
+    path.write_text(json.dumps(data), encoding="utf-8")
+    return path
+
+
+def test_loader_reads_the_seven_day_section_for_the_seven_day_window(tmp_path):
+    path = _thresholds_file(tmp_path, {"sparmodus_used_pct": 80}, {"sparmodus_used_pct": 60})
+    assert auditor_bridge._load_thresholds(path)["sparmodus_used_pct"] == 80
+    assert auditor_bridge._load_thresholds(path, "five_hour")["sparmodus_used_pct"] == 80
+    assert auditor_bridge._load_thresholds(path, "seven_day")["sparmodus_used_pct"] == 60
+
+
+def test_seven_day_falls_back_to_the_hook_weekly_defaults_not_to_the_five_hour_value(tmp_path):
+    # Same behaviour as token_budget_guard._load_weekly_thresholds: the weekly window never inherits `thresholds`.
+    # section missing -> weekly defaults (80/97); key missing inside the section -> weekly default for that key.
+    five = {"sparmodus_used_pct": 50, "notaus_used_pct": 70}
+    path = _thresholds_file(tmp_path, five)
+    assert auditor_bridge._load_thresholds(path, "seven_day") == {"sparmodus_used_pct": 80, "notaus_used_pct": 97}
+    path = _thresholds_file(tmp_path, five, {"notaus_used_pct": 95})
+    assert auditor_bridge._load_thresholds(path, "seven_day") == {"sparmodus_used_pct": 80, "notaus_used_pct": 95}
+    assert auditor_bridge._load_thresholds(path) == five  # the five-hour call is unchanged
+
+
+def test_seven_day_without_any_file_uses_the_weekly_defaults(tmp_path):
+    assert auditor_bridge._load_thresholds(tmp_path / "none.json", "seven_day") == \
+        auditor_bridge.DEFAULT_WEEKLY_THRESHOLDS == {"sparmodus_used_pct": 80, "notaus_used_pct": 97}
+    assert auditor_bridge._load_thresholds(tmp_path / "none.json") == auditor_bridge.DEFAULT_THRESHOLDS
+
+
+def _with_windows(admission, top=None, **windows):
+    """windows: name -> remaining percent, or a dict with remaining_percent and e.g. window_minutes."""
+    quota = admission["quota"]["readback"]
+    quota["windows"] = {key: value if isinstance(value, dict) else {"remaining_percent": value}
+                        for key, value in windows.items()}
+    if top is not None:
+        quota["remaining_percent"] = top
+    admission["quota"]["sha256"] = dispatch._digest(quota)
+    return admission
+
+
+def _slot(percent, minutes):
+    return {"remaining_percent": percent, "window_minutes": minutes}
+
+
+def _weekly_config(tmp_path, monkeypatch, five_hour, seven_day):
+    claim, calls, config = _fixture(tmp_path, monkeypatch)
+    config["thresholds_path"] = str(_thresholds_file(tmp_path, {"sparmodus_used_pct": five_hour},
+                                                     None if seven_day is None else {"sparmodus_used_pct": seven_day}))
+    monkeypatch.setattr(session_boot, "companion_ack", lambda *a, **k: {"acceptance_evidence": {"pid": 1}})
+    return claim, calls, config
+
+
+def _expect(tmp_path, claim, calls, config, admission, ok):
+    if ok:
+        assert _run(tmp_path, claim, config, admission)["status"] == "accepted"
+    else:
+        with pytest.raises(ValueError, match="sparmodus floor"):
+            _run(tmp_path, claim, config, admission)
+        assert calls == []
+
+
+# 5h used limit 80 -> floor 20, seven-day used limit 60 -> floor 40
+@pytest.mark.parametrize("five_hour_left, seven_day_left, ok", [
+    (25, 45, True),    # both above their own floor
+    (25, 35, False),   # 7d left 35 is not above its own floor 40 (it would pass the 5h floor of 20)
+    (15, 90, False),   # 5h left 15 is not above its floor 20
+])
+def test_each_named_window_is_measured_against_its_own_floor(tmp_path, monkeypatch, five_hour_left, seven_day_left, ok):
+    claim, calls, config = _weekly_config(tmp_path, monkeypatch, five_hour=80, seven_day=60)
+    admission = _with_windows(_admission(claim), five_hour=five_hour_left, seven_day=seven_day_left)
+    _expect(tmp_path, claim, calls, config, admission, ok)
+
+
+@pytest.mark.parametrize("primary, ok", [(_slot(45, 10080), True), (_slot(35, 10080), False), (_slot(25, 10080), False)])
+def test_codex_primary_slot_of_10080_minutes_is_the_weekly_window(tmp_path, monkeypatch, primary, ok):
+    # Real Codex rollouts: primary=10080 minutes (7 days), secondary=null. The slot name says nothing.
+    claim, calls, config = _weekly_config(tmp_path, monkeypatch, five_hour=80, seven_day=60)
+    _expect(tmp_path, claim, calls, config, _with_windows(_admission(claim), primary=primary), ok)
+
+
+def _case(windows, ok, top=None):
+    return pytest.param(windows, top, ok, id=f"{'ok' if ok else 'refused'}-{windows}-top{top}")
+
+
+def _first_slot_is(first, second, five_hour_left, seven_day_left):
+    return {first: _slot(five_hour_left, 300), second: _slot(seven_day_left, 10080)}
+
+
+# 5h floor 20, seven-day floor 40, unknown window -> max = 40
+@pytest.mark.parametrize("windows, top, ok", [
+    _case(_first_slot_is("primary", "secondary", 25, 45), True),    # slot order does not matter
+    _case(_first_slot_is("secondary", "primary", 25, 45), True),
+    _case(_first_slot_is("primary", "secondary", 25, 35), False),
+    _case(_first_slot_is("secondary", "primary", 25, 35), False),
+    _case(_first_slot_is("primary", "secondary", 15, 90), False),
+    # minutes win over the name: a "seven_day" of 300 minutes is a 5h window, a "five_hour" of 10080 a weekly one
+    _case({"seven_day": _slot(30, 300)}, True),
+    _case({"five_hour": _slot(30, 10080)}, False),
+    # unknown windows (no/odd minutes, other length, unknown name) and the top-level remainder: stricter floor
+    _case({"mystery": 30}, False), _case({"mystery": 45}, True),
+    _case({"mystery": _slot(30, 1440)}, False), _case({"mystery": _slot(45, 1440)}, True),
+    _case({"mystery": _slot(30, 0)}, False), _case({"mystery": _slot(30, True)}, False),
+    _case({"mystery": _slot(30, "10080")}, False), _case({"mystery": _slot(30, None)}, False),
+    _case({"five_hour": 90}, False, top=30), _case({"five_hour": 90}, True, top=45),
+])
+def test_window_classification_is_by_minutes_and_unknown_windows_are_fail_closed(tmp_path, monkeypatch, windows,
+                                                                                top, ok):
+    claim, calls, config = _weekly_config(tmp_path, monkeypatch, five_hour=80, seven_day=60)
+    _expect(tmp_path, claim, calls, config, _with_windows(_admission(claim), top=top, **windows), ok)
+
+
+@pytest.mark.parametrize("five_hour_left, seven_day_left, ok", [(55, 25, True), (55, 15, False), (45, 90, False)])
+def test_missing_seven_day_section_means_the_hook_weekly_default_for_the_weekly_window(tmp_path, monkeypatch,
+                                                                                      five_hour_left, seven_day_left, ok):
+    # 5h limit 50 -> floor 50; the weekly window does not inherit it but uses the hook default 80 -> floor 20
+    claim, calls, config = _weekly_config(tmp_path, monkeypatch, five_hour=50, seven_day=None)
+    _expect(tmp_path, claim, calls, config,
+            _with_windows(_admission(claim), five_hour=five_hour_left, seven_day=seven_day_left), ok)

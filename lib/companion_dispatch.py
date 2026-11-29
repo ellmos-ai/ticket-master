@@ -195,10 +195,36 @@ def _role_override(profile: dict[str, Any], role: str) -> tuple[str, str] | None
     return (entry["model"], entry["effort"]) if entry else None
 
 
-def _quota_floor(config: dict[str, Any] | None) -> float:
-    """Remaining percent that must be exceeded: the audit gate's sparmodus threshold, from the same loader."""
+FIVE_HOUR_NAMES = ("five_hour", "5h")
+WEEKLY_NAMES = ("seven_day", "7d", "weekly")
+FIVE_HOUR_MINUTES = 300
+WEEK_MINUTES = 10080
+
+
+def _window_kind(name: Any, window: dict[str, Any]) -> str | None:
+    """`five_hour`, `seven_day` or None (unknown). The measured length wins: Codex reports its windows as
+    `primary`/`secondary` and only `window_minutes` says which one is meant (<= 5 h, >= 7 days). The name is
+    only a fallback when no usable length is given; anything else is unknown (callers fail closed)."""
+    minutes = window.get("window_minutes")
+    if isinstance(minutes, (int, float)) and not isinstance(minutes, bool) and math.isfinite(minutes):
+        if 0 < minutes <= FIVE_HOUR_MINUTES:
+            return "five_hour"
+        if minutes >= WEEK_MINUTES:
+            return "seven_day"
+        return None
+    key = str(name).lower()
+    if key in WEEKLY_NAMES:
+        return "seven_day"
+    if key in FIVE_HOUR_NAMES:
+        return "five_hour"
+    return None
+
+
+def _quota_floor(config: dict[str, Any] | None, window: str = "five_hour") -> float:
+    """Remaining percent that must be exceeded: the audit gate's sparmodus threshold of that window,
+    from the same loader (the seven-day window reads `thresholds_seven_day`, else the hook's weekly defaults)."""
     thresholds = auditor_bridge._load_thresholds(
-        (config or {}).get("thresholds_path") or str(auditor_bridge.DEFAULT_THRESHOLDS_CONFIG_PATH))
+        (config or {}).get("thresholds_path") or str(auditor_bridge.DEFAULT_THRESHOLDS_CONFIG_PATH), window)
     return 100.0 - float(thresholds["sparmodus_used_pct"])
 
 
@@ -207,25 +233,31 @@ def _positive_remainder(value: Any, floor: float = 0.0) -> bool:
             and math.isfinite(value) and floor < value <= 100)
 
 
-def _quota_has_budget(quota: dict[str, Any], floor: float = 0.0) -> bool:
-    """Every reported provider window is a limit, not an alternative budget."""
+def _quota_has_budget(quota: dict[str, Any], floor: float = 0.0, weekly_floor: float | None = None) -> bool:
+    """Every reported provider window is a limit, not an alternative budget. A window classified as five-hour
+    uses `floor`, a seven-day window `weekly_floor` (default: `floor`); an unknown window and the top-level
+    remainder (window not identified) use the stricter of both."""
+    weekly_floor = floor if weekly_floor is None else weekly_floor
+    strictest = max(floor, weekly_floor)
     values = []
     if "remaining_percent" in quota:
-        values.append(quota["remaining_percent"])
+        values.append((quota["remaining_percent"], strictest))
     if "windows" in quota:
         windows = quota["windows"]
         if not isinstance(windows, dict) or not windows:
             return False
-        for window in windows.values():
+        for name, window in windows.items():
             if not isinstance(window, dict) or "remaining_percent" not in window:
                 return False
-            values.append(window["remaining_percent"])
-    return bool(values) and all(_positive_remainder(value, floor) for value in values)
+            limit = {"five_hour": floor, "seven_day": weekly_floor}.get(_window_kind(name, window), strictest)
+            values.append((window["remaining_percent"], limit))
+    return bool(values) and all(_positive_remainder(value, limit) for value, limit in values)
 
 
 def _validate_admission(admission: Any, claim: dict[str, Any], profile: dict[str, Any],
                         provider: str, model: str, now: datetime,
-                        sdk_active: int = 0, quota_floor: float = 0.0) -> None:
+                        sdk_active: int = 0, quota_floor: float = 0.0,
+                        weekly_quota_floor: float | None = None) -> None:
     if not isinstance(admission, dict) or admission.get("schema") != ADMISSION_SCHEMA:
         raise ValueError("companion admission schema missing")
     for key in ("session_id", "claim_id", "role"):
@@ -286,9 +318,11 @@ def _validate_admission(admission: Any, claim: dict[str, Any], profile: dict[str
     quota_checked = _stamp(quota.get("checked_at"), "quota.readback.checked_at")
     if quota_checked > now or now - quota_checked > MAX_AGE:
         raise ValueError("provider quota measurement is stale")
-    if not _quota_has_budget(quota, quota_floor):
+    if not _quota_has_budget(quota, quota_floor, weekly_quota_floor):
+        weekly = ("" if weekly_quota_floor in (None, quota_floor)
+                  else f" (seven-day window: {weekly_quota_floor:g}%)")
         raise ValueError("provider quota has no positive measured remainder above the sparmodus floor "
-                         f"of {quota_floor:g}%")
+                         f"of {quota_floor:g}%{weekly}")
     gate = admission.get("task_gate")
     if not isinstance(gate, dict) or (
             gate.get("status") != "ready" or gate.get("role") != claim["role"]
@@ -745,7 +779,9 @@ def dispatch_companion(session_id: str, admission_file: str | Path, *,
     if not prompt.is_file() or not prompt.read_text(encoding="utf-8").strip():
         raise ValueError("canonical TASKPLAN role prompt unavailable")
     quota_floor = _quota_floor(dispatch_config)
-    _validate_admission(admission, claim, profile, provider, model, now, quota_floor=quota_floor)
+    weekly_floor = _quota_floor(dispatch_config, "seven_day")
+    _validate_admission(admission, claim, profile, provider, model, now, quota_floor=quota_floor,
+                        weekly_quota_floor=weekly_floor)
     if override:
         _check_effort(provider, model, effort, profile)
     registry_dir = dispatch_config.get("agent_launcher_registry_dir")
@@ -802,7 +838,8 @@ def dispatch_companion(session_id: str, admission_file: str | Path, *,
                                     prior_attempts, prior_paths, checked_now,
                                     {"session_id": session_id})
         _validate_admission(admission, claim, profile, provider, model,
-                            checked_now, sdk_active=sdk_active, quota_floor=quota_floor)
+                            checked_now, sdk_active=sdk_active, quota_floor=quota_floor,
+                            weekly_quota_floor=weekly_floor)
         launcher = launcher_module.AgentLauncher(Path(registry_dir), work_root)
         work_dir, launch_cwd = session_boot._sdk_start_paths(
             work_root, claim["dispatch_name"], launcher)
