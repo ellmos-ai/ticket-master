@@ -4,6 +4,17 @@ All notable changes to ticket-master are documented here.
 
 ## [Unreleased]
 
+### Companion: per-role model and effort (T-20261128-991482286, source review A4)
+
+- New profile field `settings.companion.role_models` (`{taskwriter|tasksolver|maintainer: {"model", "effort"}}`,
+  validated in `session_profile`). `dispatch_companion` uses an entry instead of TASKPLAN's model/effort (provider and
+  role are still checked against TASKPLAN; without an entry nothing changes). Fail-closed before the attempt: the model
+  is `low-medium` and matches the admission; the effort is in the model's `effort_levels` (no `xhigh` for gpt-6-luna) and
+  at most the `reasoning_effort` ceiling of its `worker`/`light_worker` tier (higher ceiling if in both; none = stop).
+- Matrix hardening (#85 review): a malformed matrix (`tiers`/`providers` as a list, `models` not a list, ...) is a clean
+  `ValueError`; docs state that only a tier's `model_id` counts (not `reviewer_model_id` / `alt_model_id`).
+- Tests in `tests/test_companion_role_models.py`; the shared matrix fixture now carries `effort_levels` and tier ceilings.
+
 ### umbruch: interactive vs automation (T-20261128-991482286, source review A15)
 
 - Prompt (c8) DE/EN: an interactive run executes merge and deploy in the same turn after a publication-linked approval and

@@ -82,6 +82,23 @@ bezeugt den aktuellen Management-, Aufgaben-, Lock- und Quotenstand.
    `~/.claude/skills/model-strategy/models.local.json`,
    `~/.codex/skills/model-strategy/models.local.json`,
    `~/OneDrive/.TOPICS/.AI/.SKILLS/skills/dev/model-strategy/models.local.json`.
+   Nur das `model_id` des Provider-Eintrags eines Tiers stellt ein Modell in
+   dieses Tier; `reviewer_model_id` / `alt_model_id` zählen nie. Eine Matrix mit
+   falscher Form (z. B. `tiers` oder `providers` als Liste) bricht sauber mit
+   `ValueError` ab.
+   **Modell und Effort je Rolle (`settings.companion.role_models`).** Optionales
+   Profilfeld `{taskwriter|tasksolver|maintainer: {"model": "...", "effort": "..."}}`
+   (beide nicht leere Zeichenketten, nur bekannte Rollen, sonst nichts). Ein
+   Eintrag ersetzt Modell und Effort des TASKPLAN-Rollenprofils nur für diesen
+   Dispatch (TASKPLANs eigene Werte dürfen dann leer sein); Provider und Rolle
+   werden weiter gegen TASKPLAN geprüft, ohne Eintrag ändert sich nichts. Vor
+   jedem Attempt, alles fail-closed: das Modell muss `low-medium` sein (s. o.) und
+   zum `model` im Beleg passen; der Effort muss in den `effort_levels` des Modells
+   in der Matrix stehen (gpt-6-luna: medium/high/max, `xhigh` ist ungültig) und
+   höchstens der Tier-Obergrenze `reasoning_effort` des Provider-Eintrags in
+   `worker` / `light_worker` entsprechen (steht das Modell in beiden Tiers, gilt
+   die höhere Grenze; ein Tier ohne Obergrenze stoppt den Start). Ordnung:
+   low < medium < high < xhigh < max.
 4. `quota` enthält den geprüften `provider`, `checked_at`, ein natives
    `readback` mit `status: OK`, eigenem `checked_at` und positiv gemessenem
    `remaining_percent` oder `windows.<fenster>.remaining_percent` sowie

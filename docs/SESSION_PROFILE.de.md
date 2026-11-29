@@ -48,6 +48,11 @@ Beispiel: Die drei lesenden Bereiche freigeben, den Rest gesperrt lassen.
     geschlossener PR). Per Bereich bleibt `umbruch` bis zur Zweitprüfung dieses Wegs gesperrt.
 - Optionales Feld `settings.companion.model_matrix` (Pfadzeichenkette): Ort der Rollen-Matrix `models.local.json`
   für die abgeleitete Modellklasse des Companions (siehe `COMPANION_DISPATCH.de.md`); `TM_MODEL_MATRIX` hat Vorrang.
+- Optionales Feld `settings.companion.role_models`: `{taskwriter|tasksolver|maintainer: {"model": str, "effort": str}}`
+  (beide nicht leere Zeichenketten, nur bekannte Rollen; alles andere ist ein Fehler und das Profil wird nicht
+  geladen). Gilt nur für den Companion-Dispatch und ersetzt Modell und Effort des TASKPLAN-Rollenprofils; die Werte
+  werden vor jedem Start gegen die Rollen-Matrix geprüft (siehe `COMPANION_DISPATCH.de.md`). Das Profil des Nutzers
+  fasst das Repo nicht an.
 - `active_areas` allein schaltet nichts ein, was das Profil nicht ohnehin wünscht.
 - Der effektive Stand (`session_profile.effective_settings()`, `session_boot.py --report`) nennt `active_areas`
   zusätzlich zu `requested` und `settings`.

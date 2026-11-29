@@ -38,6 +38,7 @@ MODEL_MATRIX_ENV = "TM_MODEL_MATRIX"
 MODEL_MATRIX_RELATIVE = ("skills", "dev", "model-strategy", "models.local.json")
 MATRIX_PROVIDERS = {"codex": "openai-codex", "claude": "anthropic", "agy": "google-gemini-antigravity"}
 LOW_MEDIUM_TIERS = ("worker", "light_worker")  # Tier 2 and 3 of automation_role_routing
+EFFORT_ORDER = ("low", "medium", "high", "xhigh", "max")  # ascending
 # An attempt without registry record or acceptance evidence is only reconciled after this period (a start in
 # flight registers within seconds) AND after a clean process scan found no child of that attempt.
 ABANDON_AFTER = timedelta(minutes=15)
@@ -93,8 +94,8 @@ def _matrix_path(profile: dict[str, Any]) -> Path:
                      f"(set {MODEL_MATRIX_ENV} or companion.model_matrix)")
 
 
-def _model_class(provider: str, model: str, profile: dict[str, Any]) -> str:
-    """"low-medium" or "high" for a configured model, from the canonical role matrix; anything unclear raises."""
+def _read_matrix(profile: dict[str, Any]) -> dict[str, Any]:
+    """The canonical role matrix (schema 1.x) as a dict; anything unreadable or unsupported raises ValueError."""
     path = _matrix_path(profile)
     try:
         matrix = json.loads(path.read_text(encoding="utf-8-sig"))
@@ -103,19 +104,52 @@ def _model_class(provider: str, model: str, profile: dict[str, Any]) -> str:
     version = matrix.get("schema_version") if isinstance(matrix, dict) else None
     if not isinstance(version, str) or not version.startswith("1."):
         raise ValueError(f"companion role matrix schema {version!r} is not supported (need 1.x): {path}")
+    return matrix
+
+
+def _matrix_entry(matrix: dict[str, Any], provider: str, model: str) -> tuple[str, dict[str, Any]]:
     provider_id = MATRIX_PROVIDERS.get(provider)
     if provider_id is None:
         raise ValueError(f"companion provider {provider!r} has no role matrix mapping")
-    entry = next((row for row in matrix.get("models", [])
+    models = matrix.get("models", [])
+    if not isinstance(models, list):
+        raise ValueError("companion role matrix `models` must be a list")
+    entry = next((row for row in models
                   if isinstance(row, dict) and row.get("id") == model and row.get("provider") == provider_id), None)
     if entry is None:
         raise ValueError(f"companion model {model!r} is not in the canonical role matrix for {provider_id}")
+    return provider_id, entry
+
+
+def _tier_listings(matrix: dict[str, Any], provider_id: str) -> list[tuple[str, dict[str, Any]]]:
+    """(tier, listing) for every tier that names the provider. Only the listing's `model_id` places a model in
+    a tier (not reviewer_model_id / alt_model_id). A wrong shape raises ValueError, never AttributeError."""
+    routing = matrix.get("automation_role_routing", {})
+    tiers = routing.get("tiers", {}) if isinstance(routing, dict) else None
+    if not isinstance(tiers, dict):
+        raise ValueError("companion role matrix `automation_role_routing.tiers` must be an object")
+    found = []
+    for tier, spec in tiers.items():
+        providers = spec.get("providers", {}) if isinstance(spec, dict) else None
+        if not isinstance(providers, dict):
+            raise ValueError(f"companion role matrix tier {tier!r} must be an object with `providers` an object")
+        listed = providers.get(provider_id)
+        if listed is None:
+            continue
+        if not isinstance(listed, dict):
+            raise ValueError(f"companion role matrix tier {tier!r} provider {provider_id!r} must be an object")
+        found.append((tier, listed))
+    return found
+
+
+def _model_class(provider: str, model: str, profile: dict[str, Any]) -> str:
+    """"low-medium" or "high" for a configured model, from the canonical role matrix; anything unclear raises."""
+    matrix = _read_matrix(profile)
+    provider_id, entry = _matrix_entry(matrix, provider, model)
     if entry.get("deprecated"):
         raise ValueError(f"companion model {model!r} is deprecated in the canonical role matrix")
-    tiers = (matrix.get("automation_role_routing") or {}).get("tiers") or {}
     low, high = set(), set()
-    for tier, spec in tiers.items():
-        listed = ((spec or {}).get("providers") or {}).get(provider_id) or {}
+    for tier, listed in _tier_listings(matrix, provider_id):
         if isinstance(listed.get("model_id"), str):
             (low if tier in LOW_MEDIUM_TIERS else high).add(listed["model_id"])
     if model in high:
@@ -123,6 +157,36 @@ def _model_class(provider: str, model: str, profile: dict[str, Any]) -> str:
     if model in low:
         return "low-medium"
     raise ValueError(f"companion model {model!r} is in no tier of the canonical role matrix")
+
+
+def _check_effort(provider: str, model: str, effort: str, profile: dict[str, Any]) -> None:
+    """Effort of a `role_models` override: a level of the model itself AND within the ceiling of its low-medium
+    tier(s) (the higher one when the model sits in both). Anything unclear raises ValueError."""
+    matrix = _read_matrix(profile)
+    provider_id, entry = _matrix_entry(matrix, provider, model)
+    levels = entry.get("effort_levels")
+    if effort not in EFFORT_ORDER or not isinstance(levels, list) or effort not in levels:
+        shown = levels if isinstance(levels, list) else "none"
+        raise ValueError(f"companion effort {effort!r} is not a valid effort level of {model!r} "
+                         f"(levels in the canonical role matrix: {shown})")
+    ceilings = []
+    for tier, listed in _tier_listings(matrix, provider_id):
+        if tier in LOW_MEDIUM_TIERS and listed.get("model_id") == model:
+            ceiling = listed.get("reasoning_effort")
+            if ceiling not in EFFORT_ORDER:
+                raise ValueError(f"companion role matrix tier {tier!r} has no effort ceiling for {model!r}")
+            ceilings.append(EFFORT_ORDER.index(ceiling))
+    if not ceilings:
+        raise ValueError(f"companion model {model!r} is in no low-medium tier of the canonical role matrix")
+    if EFFORT_ORDER.index(effort) > max(ceilings):
+        raise ValueError(f"companion effort {effort!r} is above the ceiling {EFFORT_ORDER[max(ceilings)]!r} "
+                         f"of {model!r} in the canonical role matrix")
+
+
+def _role_override(profile: dict[str, Any], role: str) -> tuple[str, str] | None:
+    """(model, effort) from `settings.companion.role_models` for this role, validated by session_profile."""
+    entry = (profile.get("settings", {}).get("companion", {}).get("role_models") or {}).get(role)
+    return (entry["model"], entry["effort"]) if entry else None
 
 
 def _quota_floor(config: dict[str, Any] | None) -> float:
@@ -656,13 +720,15 @@ def dispatch_companion(session_id: str, admission_file: str | Path, *,
         raise ValueError("canonical TASKPLAN role resolver unavailable") from exc
     if not isinstance(role_profile, dict):
         raise ValueError("canonical TASKPLAN role profile invalid")
-    model = role_profile.get("model")
+    # `settings.companion.role_models` replaces model and effort of the TASKPLAN profile; provider and role are
+    # still checked against TASKPLAN below.
+    override = _role_override(profile, claim["role"])
+    model, effort = override if override else (role_profile.get("model"), role_profile.get("reasoning_effort"))
     if (not isinstance(provider, str) or not provider
             or not isinstance(model, str) or not model.strip()
             or role_profile.get("role") != claim["role"]
             or role_profile.get("provider") != provider
-            or not isinstance(role_profile.get("reasoning_effort"), str)
-            or not role_profile["reasoning_effort"].strip()):
+            or not isinstance(effort, str) or not effort.strip()):
         raise ValueError("role provider/model is not explicitly configured")
     try:
         prompt = workflows.get_workflow_prompt_path(claim["role"].upper())
@@ -674,6 +740,8 @@ def dispatch_companion(session_id: str, admission_file: str | Path, *,
         raise ValueError("canonical TASKPLAN role prompt unavailable")
     quota_floor = _quota_floor(dispatch_config)
     _validate_admission(admission, claim, profile, provider, model, now, quota_floor=quota_floor)
+    if override:
+        _check_effort(provider, model, effort, profile)
     registry_dir = dispatch_config.get("agent_launcher_registry_dir")
     if registry_dir is None:
         registry_dir = Path.home() / ".agent-launcher" / "registry"
@@ -745,7 +813,7 @@ def dispatch_companion(session_id: str, admission_file: str | Path, *,
         try:
             result = launcher.start(
                 claim["dispatch_name"], provider=provider, model=model,
-                effort=str(role_profile.get("reasoning_effort") or ""),
+                effort=effort,
                 prompt_file=prompt,
                 request=(f"Run exactly one authorized TASKPLAN {claim['role']} task "
                          f"for Ticket Master session {session_id}. Match the current "
