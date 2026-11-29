@@ -28,6 +28,14 @@ bezeugt den aktuellen Management-, Aufgaben-, Lock- und Quotenstand.
   Fehlt der Workroot oder ist er leer/ungültig, verweigern sowohl der
   öffentliche Claim- als auch der ACK-Pfad einschließlich CLI die Ausführung.
   Ein natives PID-Signal ohne den gepinnten Startintent ist kein ACK.
+- **Betriebsart des Kindes.** Ein Codex-Companion startet im AgentLauncher-Modus `workspace-write` (Schreiben nur im
+  SDK-Arbeitsbaum, Netz aus, keine Rückfrage); `restricted` startete Codex ohne Sandbox-Flags und ist dafür nicht mehr
+  vorgesehen. Andere Provider bleiben bei `restricted`. Zusätzliche Schreibverzeichnisse gibt es nur über den lokalen
+  Konfigurationsschlüssel `agent_launcher_writable_roots` (Liste vorhandener absoluter Verzeichnisse, Standard: keine;
+  nie ein Laufwerks-Stamm oder das Home-Verzeichnis, keine Duplikate). Setzt man Verzeichnisse, die der installierte
+  AgentLauncher nicht umsetzen kann (kein `writable_roots`-Parameter), verweigert der Dispatch den Start vor dem
+  Attempt, statt enger oder weiter als konfiguriert zu laufen. Ohne Eintrag kann der Companion außerhalb seines
+  Arbeitsbaums nichts beschreiben, auch nicht `~/.taskplan` oder Repositories.
   `--report` und ein deaktiviertes Begleitprofil bleiben ohne SDK-Start
   nutzbar; alte profilnahe Claimdateien bleiben für die manuelle
   Reconciliation erhalten, sind aber kein unterstützter Start-/ACK-Pfad.

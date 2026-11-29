@@ -41,7 +41,7 @@ Beispiel: Die drei lesenden Bereiche freigeben, den Rest gesperrt lassen.
   - `companion`: startet Agenten und braucht AgentLauncher, Workroot und ein TASKPLAN-Rollenmodell
     (siehe `COMPANION_DISPATCH.de.md`);
   - `audit`: zwei widersprüchliche Verdikte im Boot und Limits nur im Prompt (A10/A11);
-  - (`umbruch` ist per Bereich freischaltbar, siehe unten.) Die Veröffentlichungsregel steht im Prompt; `session_boot.py --report` nennt seit A15 zusätzlich
+- `umbruch` ist **nicht** gesperrt, sondern per Bereich freischaltbar. Die Veröffentlichungsregel steht im Prompt; `session_boot.py --report` nennt seit A15 zusätzlich
     `umbruch.mode` (`interactive`/`automation`, `--automation` oder `TM_AUTOMATION=1`) als reine Auskunft, die nichts
     sperrt. Ein Merge nach `main` gilt bei Repos mit eigenem Deploy-Schritt als verzögerte Veröffentlichung;
     freigabepflichtige Änderungen liegen vor dem Ja nicht als mergebarer PR offen (Branch ohne PR oder

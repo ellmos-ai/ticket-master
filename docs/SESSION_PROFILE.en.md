@@ -39,7 +39,7 @@ Example: clear the three read-only areas and keep the rest blocked.
   - `companion`: starts agents and needs the AgentLauncher, a work root and a TASKPLAN role model
     (see `COMPANION_DISPATCH.de.md`);
   - `audit`: two conflicting verdicts in one boot, limits only in the prompt (A10/A11);
-  - (`umbruch` can be cleared per area, see below.) The publication rule lives in the prompt; since A15 `session_boot.py --report` also names
+- `umbruch` is **not** blocked: it can be cleared per area. The publication rule lives in the prompt; since A15 `session_boot.py --report` also names
     `umbruch.mode` (`interactive`/`automation`, `--automation` or `TM_AUTOMATION=1`) as information only, which blocks
     nothing. In repos with their own deploy step a merge into `main` counts as a delayed publication; changes that
     need approval do not sit open as a mergeable PR before the approval (branch without a PR or a closed PR).
