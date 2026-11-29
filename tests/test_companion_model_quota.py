@@ -249,7 +249,58 @@ def test_missing_seven_day_threshold_means_the_five_hour_floor_for_the_weekly_wi
     assert _run(tmp_path, claim, config, _with_windows(_admission(claim), five_hour=25, seven_day=25))["status"] == "accepted"
 
 
-def test_windows_with_other_names_keep_the_five_hour_floor(tmp_path, monkeypatch):
+def _with_native_windows(admission, **windows):
+    """Codex-style slots: {slot: (remaining_percent, window_minutes or None)}."""
+    quota = admission["quota"]["readback"]
+    quota["windows"] = {}
+    for key, (value, minutes) in windows.items():
+        entry = {"remaining_percent": value}
+        if minutes is not None:
+            entry["window_minutes"] = minutes
+        quota["windows"][key] = entry
+    admission["quota"]["sha256"] = dispatch._digest(quota)
+    return admission
+
+
+def test_unidentified_windows_get_the_stricter_floor(tmp_path, monkeypatch):
+    # neither a known name nor window_minutes: fail closed on the stricter (seven-day) floor 40
     claim, calls, config = _weekly_config(tmp_path, monkeypatch, five_hour=80, seven_day=60)
     admission = _with_windows(_admission(claim), primary=25, secondary=30)
-    assert _run(tmp_path, claim, config, admission)["status"] == "accepted"
+    with pytest.raises(ValueError, match="sparmodus floor"):
+        _run(tmp_path, claim, config, admission)
+    assert calls == []
+
+
+def test_codex_primary_weekly_slot_uses_the_seven_day_floor(tmp_path, monkeypatch):
+    claim, calls, config = _weekly_config(tmp_path, monkeypatch, five_hour=80, seven_day=60)
+    admission = _with_native_windows(_admission(claim), primary=(35, 10080))  # secondary is null in Codex rollouts
+    with pytest.raises(ValueError, match="seven-day window: 40%"):
+        _run(tmp_path, claim, config, admission)
+    assert calls == []
+
+
+@pytest.mark.parametrize("primary_left, secondary_left, ok", [
+    (25, 45, True),    # primary 300 min vs 5h floor 20, secondary 10080 min vs 7d floor 40
+    (25, 35, False),   # secondary below its own seven-day floor
+    (15, 90, False),   # primary below the five-hour floor
+])
+def test_codex_slots_are_mapped_by_window_minutes(tmp_path, monkeypatch, primary_left, secondary_left, ok):
+    claim, calls, config = _weekly_config(tmp_path, monkeypatch, five_hour=80, seven_day=60)
+    admission = _with_native_windows(_admission(claim), primary=(primary_left, 300),
+                                     secondary=(secondary_left, 10080))
+    if ok:
+        assert _run(tmp_path, claim, config, admission)["status"] == "accepted"
+    else:
+        with pytest.raises(ValueError, match="sparmodus floor"):
+            _run(tmp_path, claim, config, admission)
+        assert calls == []
+
+
+def test_window_floor_mapping():
+    assert dispatch._window_floor("primary", {"window_minutes": 10080}, 20, 40) == 40
+    assert dispatch._window_floor("primary", {"window_minutes": 300}, 20, 40) == 20
+    assert dispatch._window_floor("seven_day", {}, 20, 40) == 40
+    assert dispatch._window_floor("five_hour", {}, 20, 40) == 20
+    assert dispatch._window_floor("whatever", {}, 20, 40) == 40
+    assert dispatch._window_floor("whatever", {"window_minutes": True}, 40, 20) == 40
+    assert dispatch._window_floor("five_hour", {"window_minutes": 10080}, 20, 40) == 40  # minutes win

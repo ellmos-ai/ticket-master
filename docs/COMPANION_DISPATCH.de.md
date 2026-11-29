@@ -115,10 +115,15 @@ bezeugt den aktuellen Management-, Aufgaben-, Lock- und Quotenstand.
    Standard 80, aus derselben Schwellen-Datei `token_budget_config.json` bzw.
    `thresholds_path`) bedeuten hier, dass der Rest **mehr als 100 − Schwelle**
    Prozent betragen muss (Standard: über 20 %); bei oder unter der Schwelle gibt
-   es keinen Start. Fenster mit den Namen `seven_day`, `7d` oder `weekly` nutzen
-   stattdessen `thresholds_seven_day.sparmodus_used_pct` derselben Datei (fehlt
-   Abschnitt oder Schlüssel, gilt der 5-Stunden-Wert); alle anderen Werte nutzen
-   die 5-Stunden-Schwelle. `status: OK` allein belegt kein Budget. Ist ein solcher Readback für den Anbieter nicht erhältlich,
+   es keinen Start. Jedes Fenster wird an seiner eigenen Schwelle gemessen: Ein
+   natives `window_minutes` entscheidet zuerst (≥ 10080 → 7-Tage-, ≤ 300 →
+   5-Stunden-Schwelle), danach der Name (`seven_day`, `7d`, `weekly` → 7 Tage;
+   `five_hour`, `5h` → 5 Stunden). Die 7-Tage-Schwelle ist
+   `thresholds_seven_day.sparmodus_used_pct` derselben Datei (fehlt Abschnitt
+   oder Schlüssel, gilt der 5-Stunden-Wert). Ein nicht zuordenbares Fenster und
+   ein `remaining_percent` auf oberster Ebene bekommen die strengere der beiden
+   Schwellen. Codex-Slots (`primary`/`secondary`) werden samt `window_minutes`
+   unverändert in `windows.<slot>` übernommen. `status: OK` allein belegt kein Budget. Ist ein solcher Readback für den Anbieter nicht erhältlich,
    bleibt der Start offen. Beide SHA-256-Werte sind die Hex-Digests von
    `json.dumps(readback, sort_keys=True, separators=(",", ":"),
    ensure_ascii=True).encode("utf-8")`.

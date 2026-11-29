@@ -9,11 +9,13 @@ All notable changes to ticket-master are documented here.
 - `auditor_bridge._load_thresholds(path, window="five_hour")`: for `seven_day` it reads `thresholds_seven_day` of the
   budget guard config and falls back per key to the five-hour value (`thresholds`, then the defaults). The default call
   and the audit gate (`spar_gate`) are unchanged.
-- `companion_dispatch`: provider windows named `seven_day`, `7d` or `weekly` are measured against the seven-day floor
-  (`100 - thresholds_seven_day.sparmodus_used_pct`), every other value (top-level `remaining_percent`, other window names)
-  against the five-hour floor, as before. With today's config both values are 80, so nothing changes in practice; the
-  refusal message names the seven-day floor when it differs.
-- Tests in `tests/test_companion_model_quota.py` (5h 80 / 7d 60, fallback with a missing section or key, other window names).
+- `companion_dispatch._window_floor`: each provider window is measured against its own floor. A native `window_minutes`
+  (Codex `primary`/`secondary`) decides first (>= 10080 seven-day, <= 300 five-hour), then the name (`seven_day`, `7d`,
+  `weekly` / `five_hour`, `5h`). Unidentifiable windows and a top-level `remaining_percent` fail closed on the stricter
+  floor. With today's config both values are 80, so nothing changes in practice; the refusal message names the seven-day
+  floor when it differs.
+- Tests in `tests/test_companion_model_quota.py` (5h 80 / 7d 60, fallback with a missing section or key, Codex slots via
+  `window_minutes`, unidentified windows on the stricter floor).
 
 ### Companion: Codex child runs in `workspace-write` (T-20261129-312552690, source review A5)
 

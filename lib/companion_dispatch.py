@@ -196,6 +196,26 @@ def _role_override(profile: dict[str, Any], role: str) -> tuple[str, str] | None
 
 
 WEEKLY_WINDOWS = ("seven_day", "7d", "weekly")  # provider window names that get the seven-day threshold
+FIVE_HOUR_WINDOWS = ("five_hour", "5h")  # provider window names that get the five-hour threshold
+WEEKLY_WINDOW_MINUTES = 7 * 24 * 60
+FIVE_HOUR_WINDOW_MINUTES = 5 * 60
+
+
+def _window_floor(name: Any, window: dict[str, Any], floor: float, weekly_floor: float) -> float:
+    """Floor of one reported window. A native `window_minutes` (Codex `primary`/`secondary`) decides
+    first, then the window name; an unidentifiable window gets the stricter of both floors."""
+    minutes = window.get("window_minutes")
+    if isinstance(minutes, (int, float)) and not isinstance(minutes, bool) and math.isfinite(minutes):
+        if minutes >= WEEKLY_WINDOW_MINUTES:
+            return weekly_floor
+        if 0 < minutes <= FIVE_HOUR_WINDOW_MINUTES:
+            return floor
+    key = str(name).lower()
+    if key in WEEKLY_WINDOWS:
+        return weekly_floor
+    if key in FIVE_HOUR_WINDOWS:
+        return floor
+    return max(floor, weekly_floor)
 
 
 def _quota_floor(config: dict[str, Any] | None, window: str = "five_hour") -> float:
@@ -212,12 +232,13 @@ def _positive_remainder(value: Any, floor: float = 0.0) -> bool:
 
 
 def _quota_has_budget(quota: dict[str, Any], floor: float = 0.0, weekly_floor: float | None = None) -> bool:
-    """Every reported provider window is a limit, not an alternative budget. Windows named in
-    WEEKLY_WINDOWS use `weekly_floor` (default: `floor`), all other values use `floor`."""
+    """Every reported provider window is a limit, not an alternative budget. Each window is measured
+    against its own floor (see `_window_floor`, `weekly_floor` defaults to `floor`); a top-level
+    `remaining_percent` without a known window gets the stricter floor."""
     weekly_floor = floor if weekly_floor is None else weekly_floor
     values = []
     if "remaining_percent" in quota:
-        values.append((quota["remaining_percent"], floor))
+        values.append((quota["remaining_percent"], max(floor, weekly_floor)))
     if "windows" in quota:
         windows = quota["windows"]
         if not isinstance(windows, dict) or not windows:
@@ -225,8 +246,7 @@ def _quota_has_budget(quota: dict[str, Any], floor: float = 0.0, weekly_floor: f
         for name, window in windows.items():
             if not isinstance(window, dict) or "remaining_percent" not in window:
                 return False
-            values.append((window["remaining_percent"],
-                           weekly_floor if str(name).lower() in WEEKLY_WINDOWS else floor))
+            values.append((window["remaining_percent"], _window_floor(name, window, floor, weekly_floor)))
     return bool(values) and all(_positive_remainder(value, limit) for value, limit in values)
 
 
@@ -815,7 +835,7 @@ def dispatch_companion(session_id: str, admission_file: str | Path, *,
                                     {"session_id": session_id})
         _validate_admission(admission, claim, profile, provider, model,
                             checked_now, sdk_active=sdk_active, quota_floor=quota_floor,
-                        weekly_quota_floor=weekly_floor)
+                            weekly_quota_floor=weekly_floor)
         launcher = launcher_module.AgentLauncher(Path(registry_dir), work_root)
         work_dir, launch_cwd = session_boot._sdk_start_paths(
             work_root, claim["dispatch_name"], launcher)
