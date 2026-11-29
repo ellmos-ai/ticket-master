@@ -37,9 +37,13 @@ rules that operators and agents need most; on any difference the German text win
   `worker` / `light_worker` (a model in both tiers gets the higher ceiling; a tier without a ceiling stops the start).
   Order: low < medium < high < xhigh < max.
 - **Quota floor.** The measured remaining quota of every window must exceed `100 - sparmodus_used_pct` percent (default
-  80, so more than 20 %), read by the same loader and thresholds file as the audit gate; at or below it nothing starts. Windows named
-  `seven_day`, `7d` or `weekly` use `thresholds_seven_day.sparmodus_used_pct` of that file instead (a missing section or
-  key falls back to the five-hour value); every other value uses the five-hour threshold.
+  80, so more than 20 %), read by the same loader and thresholds file as the audit gate; at or below it nothing starts. The measured
+  `window_minutes` decides which window is meant (Codex reports only `primary`/`secondary`; today `primary` = 10080
+  minutes, the weekly window): up to 300 minutes uses the five-hour threshold, 10080 or more
+  `thresholds_seven_day.sparmodus_used_pct` of that file (a missing section or key falls back to the hook's weekly
+  defaults 80/97, not to the five-hour value). The names `five_hour`/`5h` and `seven_day`/`7d`/`weekly` (Claude) count
+  only without a usable `window_minutes`. A window that cannot be classified and the top-level `remaining_percent` must
+  exceed the stricter of both floors.
 - Only the native `companion_ack` verifier turns a start into `accepted`; a launcher exit code or free text does not.
   On `pending-reconcile` inspect the attempt and the registry process; never start the same claim again.
 

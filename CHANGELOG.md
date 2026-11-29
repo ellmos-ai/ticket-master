@@ -7,13 +7,19 @@ All notable changes to ticket-master are documented here.
 ### Companion quota floor: the threshold belongs to the window (T-20261129-448157321)
 
 - `auditor_bridge._load_thresholds(path, window="five_hour")`: for `seven_day` it reads `thresholds_seven_day` of the
-  budget guard config and falls back per key to the five-hour value (`thresholds`, then the defaults). The default call
-  and the audit gate (`spar_gate`) are unchanged.
-- `companion_dispatch`: provider windows named `seven_day`, `7d` or `weekly` are measured against the seven-day floor
-  (`100 - thresholds_seven_day.sparmodus_used_pct`), every other value (top-level `remaining_percent`, other window names)
-  against the five-hour floor, as before. With today's config both values are 80, so nothing changes in practice; the
-  refusal message names the seven-day floor when it differs.
-- Tests in `tests/test_companion_model_quota.py` (5h 80 / 7d 60, fallback with a missing section or key, other window names).
+  budget guard config and, like the hook (`token_budget_guard._load_weekly_thresholds`), falls back per key to the
+  weekly defaults 80/97 (`DEFAULT_WEEKLY_THRESHOLDS`), not to the five-hour value. The default call and the audit gate
+  (`spar_gate`) are unchanged.
+- `companion_dispatch`: a provider window is classified by its measured length. Codex reports `primary`/`secondary`
+  with `window_minutes` (today `primary` = 10080, i.e. the weekly window, `secondary` = null): up to 300 minutes uses the
+  five-hour floor (`100 - thresholds.sparmodus_used_pct`), 10080 minutes or more the seven-day floor
+  (`100 - thresholds_seven_day.sparmodus_used_pct`). The name (`five_hour`/`5h`, `seven_day`/`7d`/`weekly`, as Claude
+  reports them) is only used when no usable `window_minutes` is given. A window that cannot be classified and the
+  top-level `remaining_percent` are measured against the stricter of both floors (fail-closed; before, they got the
+  five-hour floor). With today's config both floors are 80, so nothing changes in practice; the refusal message names
+  the seven-day floor when it differs.
+- Tests in `tests/test_companion_model_quota.py` (Codex `primary` of 10080 minutes first; 5h 80 / 7d 60; slot order;
+  minutes over name; unknown windows and top-level; weekly defaults without a section).
 
 ### Companion: Codex child runs in `workspace-write` (T-20261129-312552690, source review A5)
 
