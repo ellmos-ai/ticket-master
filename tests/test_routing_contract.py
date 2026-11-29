@@ -825,7 +825,11 @@ def test_move_ticket_with_expected_hash_proceeds_when_unchanged(tmp_path):
     source.write_text("STATUS:        ACTIONABLE\n", encoding="utf-8")
     _, digest = rc.read_for_update(source)
     target = ticket_mover.move_ticket(source, tmp_path / "SOLVED", expected_hash=digest)
-    assert target.read_text(encoding="utf-8") == "STATUS:        ACTIONABLE\n"
+    # expected_hash is only a precondition on the SOURCE (checked before the move);
+    # nobody holds a hash of the target. The move now pulls STATUS forward
+    # (T-20261129-829897821), so the byte-identity assertion became the new contract.
+    assert target.read_text(encoding="utf-8").startswith("STATUS:        SOLVED (seit ")
+    assert "ACTIONABLE" not in target.read_text(encoding="utf-8")
     assert not source.exists()
 
 

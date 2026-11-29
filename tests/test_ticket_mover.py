@@ -539,5 +539,163 @@ class TestReleaseSessionRefusalHint(unittest.TestCase):
         self.assertIsNone(ticket_mover.release_refusal_hint("permission denied"))
 
 
+class TestStatusRound2(unittest.TestCase):
+    """Review round 2 of PR #95: R-1, R-2, header-only STATUS, unlink failure, warning fallback."""
+
+    def _move(self, name, status_line, dest, text_tail="", src="ACTIONABLE"):
+        tmp = QueueTemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        base = Path(tmp.name)
+        source = base / src / name
+        source.parent.mkdir()
+        source.write_bytes(
+            (_ticket_text(name[:-4], status_line) + text_tail).encode("utf-8"))
+        err = StringIO()
+        with redirect_stderr(err):
+            target = ticket_mover.move_ticket(source, base / dest)
+        return base, source, target, err.getvalue()
+
+    def _status_of(self, target):
+        for line in target.read_text(encoding="utf-8").splitlines():
+            if line.startswith("STATUS:"):
+                return line
+        return None
+
+    def test_r1_blocked_dependency_qualifier_dropped_on_unblock(self):
+        _b, _s, target, _e = self._move(
+            "T-20261129-000000021.txt",
+            "STATUS:        BLOCKED/dependency (gemessen am 2026-09-26; x) - wartet", "ACTIONABLE", src="BLOCKED")
+        today = date.today().isoformat()
+        self.assertEqual(self._status_of(target),
+                         f"STATUS:        ACTIONABLE (seit {today}) - wartet")
+
+    def test_r1_blocked_quota_to_solved(self):
+        _b, _s, target, _e = self._move(
+            "T-20261129-000000022.txt",
+            "STATUS:        BLOCKED/quota (gemessen am 2026-11-20)", "SOLVED")
+        self.assertEqual(self._status_of(target),
+                         f"STATUS:        SOLVED (seit {date.today().isoformat()})")
+
+    def test_r1_waiting_marker_to_user_keeps_free_text(self):
+        _b, _s, target, _e = self._move(
+            "T-20261129-000000023.txt",
+            "STATUS:        WAITING/marker (seit 2026-11-01) \u2014 Marker abwarten", "USER")
+        self.assertEqual(
+            self._status_of(target),
+            f"STATUS:        USER (seit {date.today().isoformat()}) \u2014 Marker abwarten")
+
+    def test_r1_sub_without_parenthesis_and_plain_parenthesis_free_text(self):
+        today = date.today().isoformat()
+        _b, _s, t1, _e = self._move(
+            "T-20261129-000000024.txt", "STATUS:        BLOCKED/dependency - wartet", "ACTIONABLE", src="BLOCKED")
+        self.assertEqual(self._status_of(t1), f"STATUS:        ACTIONABLE (seit {today}) - wartet")
+        _b, _s, t2, _e = self._move(
+            "T-20261129-000000025.txt",
+            "STATUS:        ACTIONABLE (Update 2026-11-02) - x", "SOLVED")
+        self.assertEqual(self._status_of(t2),
+                         f"STATUS:        SOLVED (seit {today}) (Update 2026-11-02) - x")
+
+    def test_r2_non_lifecycle_destination_is_not_rewritten_and_not_warned(self):
+        status = "STATUS:        SOLVED (seit 2026-11-01)"
+        _b, _s, target, err = self._move("T-20261129-000000026.txt", status, "DONE")
+        self.assertEqual(self._status_of(target), status)
+        self.assertNotIn("INBOX", err)
+        self.assertNotIn("STATUS DRIFT", err)
+
+    def test_r2_queue_root_destination_still_pulls_to_inbox(self):
+        with QueueTemporaryDirectory() as tmp:
+            base = Path(tmp)
+            source = base / "SOLVED" / "T-20261129-000000027.txt"
+            source.parent.mkdir()
+            source.write_bytes(_ticket_text(
+                "T-20261129-000000027", "STATUS:        SOLVED (seit 2026-11-01)").encode())
+            target = ticket_mover.move_ticket(source, base)
+            self.assertEqual(self._status_of(target),
+                             f"STATUS:        INBOX (seit {date.today().isoformat()})")
+
+    def test_only_header_status_is_rewritten(self):
+        rule = "-" * 20 + "\nVERLAUF / LOG\n" + "-" * 20 + "\n"
+        # header carries no STATUS, a log entry quotes one
+        tmp = QueueTemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        base = Path(tmp.name)
+        source = base / "ACTIONABLE" / "T-20261129-000000028.txt"
+        source.parent.mkdir()
+        body = ("ID:            T-20261129-000000028\nTITEL:         x\n" + rule +
+                "STATUS: ACTIONABLE (seit 2026-08-01) quoted in the log\n")
+        source.write_bytes(body.encode("utf-8"))
+        err = StringIO()
+        with redirect_stderr(err):
+            target = ticket_mover.move_ticket(source, base / "SOLVED")
+        self.assertEqual(target.read_bytes(), body.encode("utf-8"))
+
+    def test_header_status_rewritten_log_quote_untouched(self):
+        rule = "-" * 20 + "\nVERLAUF / LOG\n" + "-" * 20 + "\n"
+        tail = rule + "STATUS: ACTIONABLE (seit 2026-08-01) quoted\n"
+        _b, _s, target, _e = self._move(
+            "T-20261129-000000029.txt", "STATUS:        ACTIONABLE (seit 2026-08-27)",
+            "SOLVED", text_tail=tail)
+        text = target.read_text(encoding="utf-8")
+        self.assertIn("STATUS:        SOLVED (seit", text)
+        self.assertTrue(text.endswith("STATUS: ACTIONABLE (seit 2026-08-01) quoted\n"))
+
+    def test_unlink_failure_names_both_paths_and_loses_nothing(self):
+        with QueueTemporaryDirectory() as tmp:
+            base = Path(tmp)
+            source = base / "ACTIONABLE" / "T-20261129-000000030.txt"
+            source.parent.mkdir()
+            original = _ticket_text(
+                "T-20261129-000000030", "STATUS:        ACTIONABLE (seit 2026-08-27)").encode()
+            source.write_bytes(original)
+            real_unlink = Path.unlink
+
+            def failing_unlink(self_, *a, **k):
+                if self_ == source:
+                    raise PermissionError("locked by another process")
+                return real_unlink(self_, *a, **k)
+
+            with mock.patch.object(Path, "unlink", failing_unlink):
+                with self.assertRaises(RuntimeError) as cm:
+                    ticket_mover.move_ticket(source, base / "SOLVED")
+            msg = str(cm.exception)
+            target = base / "SOLVED" / source.name
+            self.assertIn(str(source), msg)
+            self.assertIn(str(target), msg)
+            self.assertIn("differ only in STATUS", msg)
+            self.assertEqual(source.read_bytes(), original)
+            self.assertIn(b"SOLVED (seit", target.read_bytes())
+
+    def test_undecodable_file_cannot_be_rewritten_so_move_still_succeeds(self):
+        """No rewrite possible -> bytes copied unchanged. The decode failure also
+        means there is nothing to warn about at move level (the warning reads with
+        errors=replace); the move itself must not fail."""
+        with QueueTemporaryDirectory() as tmp:
+            base = Path(tmp)
+            source = base / "ACTIONABLE" / "T-20261129-000000031.txt"
+            source.parent.mkdir()
+            raw = (b"ID:            T-20261129-000000031\n"
+                   b"STATUS:        ACTIONABLE (seit 2026-08-27)\n\xff\xfe broken\n")
+            source.write_bytes(raw)
+            err = StringIO()
+            with redirect_stderr(err):
+                target = ticket_mover.move_ticket(source, base / "SOLVED")
+            self.assertEqual(target.read_bytes(), raw)
+            self.assertIn("STATUS DRIFT", err.getvalue())  # fallback warning fires
+
+    def test_rewrite_then_move_keeps_status_invariant(self):
+        """routing_contract._rewrite_then_move with a STATUS that already names the
+        destination: move_ticket's transform is a no-op, the target holds `text`."""
+        import routing_contract as rc
+        with QueueTemporaryDirectory() as tmp:
+            base = Path(tmp)
+            source = base / "ACTIONABLE" / "T-20261129-000000032.txt"
+            source.parent.mkdir()
+            source.write_text("STATUS:        ACTIONABLE (seit 2026-08-27)\n", encoding="utf-8")
+            text = "STATUS:        SOLVED (seit 2026-11-29)\nLOESUNG: ok\n"
+            target = rc._rewrite_then_move(source, text, base / "SOLVED", source.name)
+            self.assertEqual(target.read_text(encoding="utf-8"), text)
+            self.assertFalse(source.exists())
+
+
 if __name__ == "__main__":
     unittest.main()

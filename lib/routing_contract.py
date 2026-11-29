@@ -771,6 +771,17 @@ def _rewrite_then_move(path: Path, text: str, dest_dir: Path | str, new_name: st
     the very reason move_ticket aborts with "source changed during move", is never
     overwritten) and the planned target does not already carry it (a failed source.unlink()
     after a completed copy must not turn the source back into a conflicting claim).
+
+    INVARIANT (T-20261129-829897821): move_ticket pulls a drifted STATUS forward when the
+    folder changes, so the target may hold bytes other than `text`. The guard above compares
+    the target with `text`, so it only recognises "our" completed copy when move_ticket does
+    NOT transform. Callers must therefore pass text whose STATUS already names the
+    destination (complete_contract writes `STATUS: SOLVED` before moving to SOLVED) or stay
+    in their folder (release/claim); then the transform is a no-op. A caller that breaks this
+    and then suffers a failed unlink would get the original bytes restored into the source
+    next to a completed target. Chosen over comparing against the transformed bytes because
+    that would need move_ticket's rewrite result here (a second copy of its logic); the
+    invariant is cheap to keep and covered by test_rewrite_then_move_keeps_status_invariant.
     """
     try:
         from .ticket_mover import move_ticket
