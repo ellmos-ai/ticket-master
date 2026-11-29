@@ -3,8 +3,10 @@
 Beleg, dass ein Verschieben auf ein belegtes Ziel scheitert, nicht nur eine
 Codeaenderung. test_move_onto_occupied_target_is_refused_and_survives ist
 dieser Beleg."""
+import os
 import sys
 import unittest
+from unittest import mock
 from contextlib import redirect_stderr, redirect_stdout
 from datetime import date
 from io import StringIO
@@ -326,9 +328,9 @@ class TestMoveTicket(unittest.TestCase):
 class TestStatusMismatchWarning(unittest.TestCase):
     """T-20260902-776693293: 97 of 125 live drift findings are a ticket
     moved to SOLVED whose STATUS line still names its old cluster. The
-    prompt-only warning is routinely missed; move_ticket() now prints a
-    stderr warning with copy-ready replacement text (non-mutating, see
-    ticket_mover._status_mismatch_warning's docstring for why)."""
+    prompt-only warning is routinely missed. _status_mismatch_warning still
+    computes the copy-ready replacement; since T-20261129-829897821
+    move_ticket() applies it itself (TestStatusPulledForward below)."""
 
     def test_move_with_stale_status_warns_with_dated_replacement(self):
         with QueueTemporaryDirectory() as tmp:
@@ -339,10 +341,7 @@ class TestStatusMismatchWarning(unittest.TestCase):
                 "STATUS:        ACTIONABLE (seit 2026-08-27) - Freitext\n",
                 encoding="utf-8",
             )
-            stderr = StringIO()
-            with redirect_stderr(stderr):
-                ticket_mover.move_ticket(source, base / "SOLVED")
-            warning = stderr.getvalue()
+            warning = ticket_mover._status_mismatch_warning(source, "SOLVED")
             self.assertIn("STATUS DRIFT", warning)
             today = date.today().isoformat()
             self.assertIn(f"STATUS:        SOLVED (seit {today}) - Freitext", warning)
@@ -374,12 +373,170 @@ class TestStatusMismatchWarning(unittest.TestCase):
                 "STATUS:        USER/decision (seit 2026-08-30)\n",
                 encoding="utf-8",
             )
-            stderr = StringIO()
-            with redirect_stderr(stderr):
-                ticket_mover.move_ticket(source, base / "SOLVED")
+            warning = ticket_mover._status_mismatch_warning(source, "SOLVED")
             today = date.today().isoformat()
-            self.assertIn(f"STATUS:        SOLVED (seit {today})", stderr.getvalue())
-            self.assertNotIn("SOLVED/decision", stderr.getvalue())
+            self.assertIn(f"STATUS:        SOLVED (seit {today})", warning)
+            self.assertNotIn("SOLVED/decision", warning)
+
+
+HEADER = "ID:            {tid}\nTITEL:         x\n"
+
+
+def _ticket_text(tid, status_line, newline="\n"):
+    return (HEADER.format(tid=tid) + status_line + "\nPRIORITAET:    mittel\n").replace("\n", newline)
+
+
+class TestStatusPulledForward(unittest.TestCase):
+    """T-20261129-829897821: the STATUS header follows the folder in the same
+    atomic step as the move (15 live tickets drifted after triage)."""
+
+    def _move(self, name, status_line, dest="SOLVED", newline="\n"):
+        tmp = QueueTemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        base = Path(tmp.name)
+        source = base / "ACTIONABLE" / name
+        source.parent.mkdir()
+        tid = name[:-4]
+        source.write_bytes(_ticket_text(tid, status_line, newline).encode("utf-8"))
+        err = StringIO()
+        with redirect_stderr(err):
+            target = ticket_mover.move_ticket(source, base / dest)
+        return source, target, err.getvalue()
+
+    def test_drifted_status_is_rewritten_in_the_moved_file(self):
+        source, target, err = self._move(
+            "T-20261129-000000001.txt",
+            "STATUS:        ACTIONABLE (seit 2026-08-27) - Freitext")
+        today = date.today().isoformat()
+        text = target.read_text(encoding="utf-8")
+        self.assertIn(f"STATUS:        SOLVED (seit {today}) - Freitext\n", text)
+        self.assertNotIn("ACTIONABLE", text)
+        self.assertFalse(source.exists())
+        self.assertNotIn("STATUS DRIFT", err)  # nothing left to warn about
+        self.assertIsNone(ticket_mover._status_mismatch_warning(target, "SOLVED"))
+
+    def test_matching_qualified_status_is_left_byte_identical(self):
+        status = "STATUS:        BLOCKED/quota (gemessen am 2026-11-20) - wartet auf Fenster"
+        _source, target, _err = self._move(
+            "T-20261129-000000002.txt", status, dest="BLOCKED")
+        self.assertEqual(target.read_bytes(),
+                         _ticket_text("T-20261129-000000002", status).encode("utf-8"))
+        waiting = "STATUS:        WAITING/marker (seit 2026-11-01) — Marker abwarten"
+        _s, t2, _e = self._move("T-20261129-000000003.txt", waiting, dest="WAITING")
+        self.assertEqual(t2.read_bytes(),
+                         _ticket_text("T-20261129-000000003", waiting).encode("utf-8"))
+
+    def test_unparsable_status_is_not_touched(self):
+        status = "STATUS:        erledigt"
+        _s, target, _e = self._move("T-20261129-000000004.txt", status)
+        self.assertEqual(target.read_bytes(),
+                         _ticket_text("T-20261129-000000004", status).encode("utf-8"))
+
+    def test_crlf_and_alignment_are_preserved(self):
+        _s, target, _e = self._move(
+            "T-20261129-000000005.txt",
+            "STATUS:        ACTIONABLE (seit 2026-08-27)", newline="\r\n")
+        raw = target.read_bytes().decode("utf-8")
+        today = date.today().isoformat()
+        self.assertIn(f"STATUS:        SOLVED (seit {today})\r\nPRIORITAET", raw)
+        self.assertNotIn("\r\r", raw)
+
+    def test_same_folder_rename_never_changes_status(self):
+        """claim / release / mark paths stay in their folder: no cluster change, no rewrite."""
+        with QueueTemporaryDirectory() as tmp:
+            base = Path(tmp)
+            folder = base / "ACTIONABLE"
+            folder.mkdir()
+            status = "STATUS:        INBOX (seit 2026-08-27)"  # drifted, but the folder is unchanged
+            source = folder / "T-20261129-000000006.txt"
+            expected = _ticket_text("T-20261129-000000006", status).encode("utf-8")
+            source.write_bytes(expected)
+            claimed = ticket_mover.move_ticket(
+                source, folder, new_name="T-20261129-000000006.HOST-A.txt")
+            self.assertEqual(claimed.read_bytes(), expected)
+            freed = ticket_mover.release_claim(claimed)
+            self.assertEqual(freed.read_bytes(), expected)
+
+    def test_foreign_write_during_move_is_never_overwritten(self):
+        """The source is never modified by the STATUS rewrite, so a foreign
+        edit mid-move survives untouched and no half-written target remains."""
+        with QueueTemporaryDirectory() as tmp:
+            base = Path(tmp)
+            source = base / "ACTIONABLE" / "T-20261129-000000007.txt"
+            source.parent.mkdir()
+            source.write_bytes(_ticket_text(
+                "T-20261129-000000007", "STATUS:        ACTIONABLE (seit 2026-08-27)").encode())
+            foreign = b"FOREIGN WRITER WAS HERE\n"
+            real_fsync = os.fsync
+
+            def meddling_fsync(fd):
+                real_fsync(fd)
+                source.write_bytes(foreign)
+
+            with mock.patch.object(os, "fsync", meddling_fsync):
+                with self.assertRaisesRegex(RuntimeError, "source changed during move"):
+                    ticket_mover.move_ticket(source, base / "SOLVED")
+            self.assertEqual(source.read_bytes(), foreign)
+            self.assertFalse((base / "SOLVED" / source.name).exists())
+
+    def test_occupied_target_survives_and_source_is_unchanged(self):
+        with QueueTemporaryDirectory() as tmp:
+            base = Path(tmp)
+            source = base / "ACTIONABLE" / "T-20261129-000000008.txt"
+            source.parent.mkdir()
+            original = _ticket_text(
+                "T-20261129-000000008", "STATUS:        ACTIONABLE (seit 2026-08-27)").encode()
+            source.write_bytes(original)
+            occupied = base / "SOLVED" / source.name
+            occupied.parent.mkdir()
+            occupied.write_bytes(b"EXISTING\n")
+            with self.assertRaises(ticket_mover.TicketCollisionError):
+                ticket_mover.move_ticket(source, base / "SOLVED")
+            self.assertEqual(occupied.read_bytes(), b"EXISTING\n")
+            self.assertEqual(source.read_bytes(), original)
+
+    def test_duplicate_id_in_queued_refuses_without_mutation(self):
+        with QueueTemporaryDirectory() as tmp:
+            base = Path(tmp)
+            original = _ticket_text(
+                "T-20261129-000000009", "STATUS:        ACTIONABLE (seit 2026-08-27)").encode()
+            source = base / "ACTIONABLE" / "T-20261129-000000009.txt"
+            source.parent.mkdir()
+            source.write_bytes(original)
+            twin = base / "SOLVED" / "T-20261129-000000009_dup.txt"
+            twin.parent.mkdir()
+            twin.write_bytes(b"TWIN\n")
+            with self.assertRaises(ticket_mover.DuplicateTicketIdError):
+                ticket_mover.move_ticket(source, base / "QUEUED")
+            self.assertEqual(source.read_bytes(), original)
+            self.assertEqual(twin.read_bytes(), b"TWIN\n")
+            self.assertFalse((base / "QUEUED").exists())
+
+
+class TestReleaseSessionRefusalHint(unittest.TestCase):
+    def test_duplicate_id_refusal_prints_repair_hint_and_mutates_nothing(self):
+        with QueueTemporaryDirectory() as tmp:
+            base = Path(tmp)
+            claimed = base / "QUEUED" / "T-20261129-000000010.HOST-A.txt"
+            claimed.parent.mkdir()
+            claimed.write_bytes(b"CLAIMED\n")
+            twin = base / "SOLVED" / "T-20261129-000000010.txt"
+            twin.parent.mkdir()
+            twin.write_bytes(b"TWIN\n")
+            out = StringIO()
+            with redirect_stdout(out):
+                rc = ticket_mover._cli(["--release-session", "--host", "HOST-A",
+                                        "--tickets-dir", str(base), "--include-queued"])
+            text = out.getvalue()
+            self.assertEqual(rc, 1)
+            self.assertIn("REFUSED:", text)
+            self.assertIn("HINT:", text)
+            self.assertIn("Nothing was changed", text)
+            self.assertEqual(claimed.read_bytes(), b"CLAIMED\n")
+            self.assertEqual(twin.read_bytes(), b"TWIN\n")
+
+    def test_unrelated_refusal_has_no_hint(self):
+        self.assertIsNone(ticket_mover.release_refusal_hint("permission denied"))
 
 
 if __name__ == "__main__":

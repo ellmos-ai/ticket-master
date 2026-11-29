@@ -709,6 +709,37 @@ def _status_mismatch_warning(target: Path, dest_cluster: str) -> str | None:
     )
 
 
+def _pull_status_forward(data: bytes, dest_cluster: str) -> tuple[bytes, str | None]:
+    """T-20261129-829897821: returns `data` with a drifted STATUS value pulled
+    forward onto `dest_cluster`, plus a one-line note (None if untouched).
+
+    Uses exactly the detection and proposal of _status_mismatch_warning (same
+    regex, same head window, same suggested_status_line), so there is no
+    second heuristic: a STATUS that already names the destination cluster, or
+    carries no parsable cluster token, comes back byte-identical -- the
+    qualifiers ("BLOCKED/quota (gemessen am ...)") are information and stay.
+    Only the value span is replaced; the `STATUS:` prefix with its padding
+    (and a trailing CR of a CRLF file) is preserved byte for byte.
+    """
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError:
+        return data, None
+    match = _STATUS_LINE_RE.search(text[:4096])
+    if match is None:
+        return data, None
+    raw = match.group("value")
+    value = raw.strip()
+    suggested = suggested_status_line(value, dest_cluster)
+    if suggested is None:
+        return data, None
+    start = match.start("value") + (len(raw) - len(raw.lstrip()))
+    end = start + len(value)
+    rewritten = text[:start] + suggested + text[end:]
+    return (rewritten.encode("utf-8"),
+            f"STATUS pulled forward to {dest_cluster!r}: {value!r} -> {suggested!r}")
+
+
 def _decision_readback_gate(source: Path, dest_dir: Path,
                             acknowledged: list[str] | None,
                             index_path: Path | str | None) -> str:
@@ -915,6 +946,13 @@ def move_ticket(source: Path | str, dest_dir: Path | str,
     data = source.read_bytes()
     if dry_run:
         return target
+    # STATUS follows the folder in the SAME atomic step (T-20261129-829897821):
+    # `data` stays the byte image of the source for the "source unchanged"
+    # guard, `out` is what the target must contain. The source is never
+    # modified, so a failed move needs no rollback of a STATUS write.
+    out, status_note = data, None
+    if dest_dir.resolve() != source.parent.resolve():
+        out, status_note = _pull_status_forward(data, _dest_cluster_name(dest_dir))
 
     dest_dir.mkdir(parents=True, exist_ok=True)
     flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY | getattr(os, "O_BINARY", 0)
@@ -930,10 +968,10 @@ def move_ticket(source: Path | str, dest_dir: Path | str,
     written_ok = False
     try:
         with os.fdopen(fd, "wb") as fh:
-            fh.write(data)
+            fh.write(out)
             fh.flush()
             os.fsync(fh.fileno())
-        if target.read_bytes() != data:
+        if target.read_bytes() != out:
             raise RuntimeError(f"post-write verification failed for {target}")
         if source.read_bytes() != data:
             raise RuntimeError(
@@ -956,6 +994,8 @@ def move_ticket(source: Path | str, dest_dir: Path | str,
                 target.unlink()
 
     source.unlink()
+    if status_note:
+        print(status_note, file=sys.stderr)
     warning = _status_mismatch_warning(target, _dest_cluster_name(dest_dir))
     if warning:
         print(warning, file=sys.stderr)
@@ -1072,6 +1112,23 @@ def mark_delegated(ticket: Path | str, agent: str, *,
     if provenance.stamp not in text:
         text = text.rstrip("\n") + f"\n{provenance.stamp}\n"
     ticket.write_text(text, encoding="utf-8")
+
+
+def release_refusal_hint(reason: str) -> str | None:
+    """Operator guidance for a refused --release-session entry. Pure text:
+    the refusal itself stays exactly as fail-closed as before (nothing is
+    mutated); this only says what to do next instead of just refusing."""
+    if "duplicate ticket ID" in reason:
+        return ("HINT: the same ticket ID exists more than once (the paths are named "
+                "in the message). Keep the one that carries the work, then renumber or "
+                "archive the other copy (e.g. move_ticket(..., new_name=...) with a fresh "
+                "number, or take it out of the queue) and rerun --release-session. "
+                "Nothing was changed.")
+    if "unclaimed name already taken" in reason:
+        return ("HINT: a ticket with the unclaimed name already sits in this folder. "
+                "Compare both files, keep the current one, resolve the other as a "
+                "duplicate, then rerun --release-session. Nothing was changed.")
+    return None
 
 
 def release_claims(base: Path | str, *, host: str,
@@ -1687,6 +1744,9 @@ def _cli(argv: list[str] | None = None) -> int:
             print(f"{label}: {path}")
         for path, reason in refused:
             print(f"REFUSED: {path} -- {reason}")
+            hint = release_refusal_hint(reason)
+            if hint:
+                print(f"  {hint}")
         for path, reason in held:
             print(f"HELD: {path} -- {reason}")
         summary = f"{label} {len(freed)} claim(s) for host {args.host}"
