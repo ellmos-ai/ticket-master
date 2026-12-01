@@ -173,12 +173,24 @@ def test_gitignore_secret_and_credential_patterns():
         ".npmrc",
         ".pypirc",
         "tickets/.ticket-master-queue",
-        "*-WORKSTATION-LG.*",
-        "*-ASUS-GEI.*",
         "*.sync-conflict-*",
         "*.conflict",
     ]:
         assert pattern in content, f"Pattern '{pattern}' missing in .gitignore"
+
+
+def test_gitignore_host_suffix_patterns_form_exact_pairs():
+    """Keep host suffix checks independent of a particular machine name."""
+    content = (REPO_ROOT / ".gitignore").read_text(encoding="utf-8")
+    patterns = set(content.splitlines())
+    extension_patterns = {
+        pattern for pattern in patterns if re.fullmatch(r"\*-[A-Za-z][A-Za-z0-9 -]*\.\*", pattern)
+    }
+
+    assert len(extension_patterns) >= 3, "Expected at least three host suffixes"
+    assert all(pattern.removesuffix(".*") + "*" in patterns for pattern in extension_patterns), (
+        "Each host suffix with a dotted pattern must also have an exact wildcard pattern"
+    )
 
 
 def test_security_policy_bilingual_sla_and_version():
@@ -669,12 +681,11 @@ def test_labels_yml_includes_dependabot_labels():
 
 
 def test_extended_lock_defense_in_gitignore():
-    """Verify .gitignore includes explicit IDEAPAD-GEI, ehthumbs, and specialized lock patterns."""
+    """Verify .gitignore includes ehthumbs and specialized lock patterns."""
     gitignore_path = REPO_ROOT / ".gitignore"
     assert gitignore_path.is_file()
     content = gitignore_path.read_text(encoding="utf-8")
     for pattern in [
-        "*-IDEAPAD-GEI*",
         "ehthumbs.db",
         "TASKPLAN_*.md",
         "LOCK.dev.*",
