@@ -169,6 +169,10 @@ DELEGATION_MARKER_RE = re.compile(
     r"(?m)^(?:\d{4}-\d{2}-\d{2}(?:[ T]\d{2}:\d{2}(?::\d{2})?)?[ \t]{2,})?"
     r"DELEGIERT_AN:[ \t]*(?P<agent>\S+)"
 )
+# Eigenstaendige, linksbuendige DELEGIERT_AN-Zeile (ohne Datums-Praefix und ohne
+# Einrueckung), die bei Claim-Freigabe entfernt werden darf, ohne VERLAUF-Historie
+# oder eingerueckte Zitate zu beschaedigen (T-20261129-747216694 / B3).
+_STANDALONE_DELEGATION_LINE_RE = re.compile(r"(?m)^DELEGIERT_AN:[ \t]*\S[^\r\n]*(?:\r?\n)?")
 
 # Sicherheitsnetz, nicht die Hauptregel -- wie `expires_after` beim
 # LOCK-System (~/CLAUDE.md, "Projekt-Sperren"). Der Marker allein reicht
@@ -1036,6 +1040,13 @@ def move_ticket(source: Path | str, dest_dir: Path | str,
     pull_cluster = _lifecycle_dest_cluster(source, dest_dir)
     if pull_cluster is not None and dest_dir.resolve() != source.parent.resolve():
         out, status_note = _pull_status_forward(data, pull_cluster)
+    status_pulled = out != data
+    delegation_stripped = False
+    if release_claim and target_name != source.name:
+        stripped = _strip_standalone_delegation_markers(out)
+        if stripped != out:
+            out = stripped
+            delegation_stripped = True
 
     dest_dir.mkdir(parents=True, exist_ok=True)
     flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY | getattr(os, "O_BINARY", 0)
@@ -1082,8 +1093,14 @@ def move_ticket(source: Path | str, dest_dir: Path | str,
         # Target is complete and verified, the source stays: nothing is lost,
         # but there are now two copies of one ID, and with a pulled-forward
         # STATUS they differ, which status_drift cannot see.
-        differ = (" The copies differ only in STATUS (target: pulled forward)."
-                  if out != data else "")
+        if status_pulled and delegation_stripped:
+            differ = " The copies differ in STATUS (pulled forward) and the cleared DELEGIERT_AN marker."
+        elif status_pulled:
+            differ = " The copies differ only in STATUS (target: pulled forward)."
+        elif delegation_stripped:
+            differ = " The copies differ only in the cleared DELEGIERT_AN marker."
+        else:
+            differ = ""
         raise RuntimeError(
             f"target written and verified at {target}, but the source could not "
             f"be removed: {source} ({exc}).{differ} Delete the source copy once "
@@ -1140,11 +1157,29 @@ def release_claim(ticket: Path | str) -> Path:
     return released
 
 
+def _strip_standalone_delegation_markers(raw: bytes) -> bytes:
+    """Remove standalone left-aligned `DELEGIERT_AN:` lines on claim release.
+
+    Dated VERLAUF lines (`YYYY-MM-DD  DELEGIERT_AN: ...`) and indented historical
+    quotes (`    DELEGIERT_AN: ...`) are preserved verbatim.
+    """
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError:
+        return raw
+    cleaned = _STANDALONE_DELEGATION_LINE_RE.sub("", text)
+    return raw if cleaned == text else cleaned.encode("utf-8")
+
+
 def is_actively_delegated(ticket: Path | str, *,
                           now: float | None = None,
                           stale_after_hours: float = DELEGATION_STALE_AFTER_HOURS) -> bool:
-    """True, wenn das Ticket einen DELEGIERT_AN-Vermerk traegt UND dieser noch
-    frisch ist (Dateiaenderung juenger als `stale_after_hours`).
+    """True, wenn das Ticket geclaimed ist, einen DELEGIERT_AN-Vermerk traegt
+    UND dieser noch frisch ist (Dateiaenderung juenger als `stale_after_hours`).
+
+    Ein bereits freigegebenes (unclaimed) Ticket gilt niemals als aktiv
+    delegiert -- auch wenn ein historischer VERLAUF-Eintrag einen alten
+    DELEGIERT_AN-Vermerk enthaelt und das Umbenennen die mtime erneuert hat.
 
     Ein Vermerk ohne Frische zaehlt NICHT als aktiv -- siehe
     DELEGATION_STALE_AFTER_HOURS: das ist das Sicherheitsnetz gegen einen
@@ -1152,6 +1187,8 @@ def is_actively_delegated(ticket: Path | str, *,
     """
     ticket = Path(ticket)
     if not ticket.is_file():
+        return False
+    if claim_suffix(ticket.name) is None:
         return False
     try:
         text = ticket.read_text(encoding="utf-8", errors="replace")
