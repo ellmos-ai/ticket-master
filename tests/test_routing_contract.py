@@ -1017,6 +1017,30 @@ def test_claim_contract_current_host_claims_v2_after_verification(tmp_path, monk
     assert not path.exists()
 
 
+def test_unbound_any_host_contract_uses_v2_claim_and_receipt(tmp_path, monkeypatch):
+    monkeypatch.setattr(ticket_mover.socket, "gethostname", lambda: "HOST-B")
+    monkeypatch.setenv("COMPUTERNAME", "HOST-B")
+    _make_workstation_self_slot(tmp_path)
+    path = make_contract(tmp_path, target_kind="any", targets=[], ticket_kind="normal")
+    actionable = tmp_path / "ACTIONABLE"
+    actionable.mkdir(exist_ok=True)
+    path = path.rename(actionable / path.name)
+    assert not rc.parse_ticket_name(path.name).is_v2
+
+    with pytest.raises(ticket_mover.HostIdentityError, match="must use claim_contract"):
+        ticket_mover.claim_current_host(path, claim_host="HOST-B", sync_root=tmp_path)
+    claimed = ticket_mover.claim_contract_current_host(
+        path, claim_host="HOST-B", sync_root=tmp_path, actor="worker@HOST-B",
+    )
+    assert claimed.name.endswith(".claim-HOST-B.txt")
+    assert rc.load_contract(claimed).ledger[0]["status"] == "claimed"
+    rc.record_receipt(claimed, host="HOST-B", receipt=receipt("HOST-B", "sig-any-host"))
+    solved = rc.complete_contract(claimed, host="HOST-B", solved_dir=tmp_path / "SOLVED")
+    assert solved.name == path.name
+    assert rc.contract_errors(solved) == []
+    assert rc.load_contract(solved).ledger[0]["status"] == "done"
+
+
 def test_claim_contract_current_host_dry_run_leaves_ticket_unclaimed(tmp_path, monkeypatch):
     monkeypatch.setattr(ticket_mover.socket, "gethostname", lambda: "HOST-B")
     monkeypatch.setenv("COMPUTERNAME", "HOST-B")

@@ -51,11 +51,13 @@ try:  # package import
     )
     from .routing_contract import (
         ClaimDeniedError,
+        ROUTING_SCHEMA,
         RoutingContractError,
         StaleContentError,
         claim_contract,
         complete_contract,
         content_hash,
+        parse_fields,
         parse_ticket_name,
         normalize_expired_binding,
         record_receipt,
@@ -90,11 +92,13 @@ except ImportError:  # direct import from lib on sys.path
     )
     from routing_contract import (
         ClaimDeniedError,
+        ROUTING_SCHEMA,
         RoutingContractError,
         StaleContentError,
         claim_contract,
         complete_contract,
         content_hash,
+        parse_fields,
         parse_ticket_name,
         normalize_expired_binding,
         record_receipt,
@@ -547,6 +551,15 @@ def _lease_warn(ticket_name: str, outcome: str, result_ref: str = "", *,
         print(warning, file=sys.stderr)
 
 
+def _has_routing_contract(source: Path) -> bool:
+    # An unbound any-host contract has the same filename as a legacy ticket.
+    try:
+        fields = parse_fields(source.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError) as exc:
+        raise HostIdentityError(f"cannot read routing schema from {source}: {exc}") from exc
+    return fields.get("ROUTING_SCHEMA") == str(ROUTING_SCHEMA)
+
+
 def claim_current_host(ticket: Path | str, *, claim_host: str, sync_root: Path | str,
                        dry_run: bool = False) -> Path:
     """Fail-closed legacy claim after verifying the asserted claim host."""
@@ -562,7 +575,7 @@ def claim_current_host(ticket: Path | str, *, claim_host: str, sync_root: Path |
         parsed = parse_ticket_name(source.name)
     except RoutingContractError as exc:
         raise HostIdentityError(f"cannot claim invalid ticket name: {source.name}") from exc
-    if parsed.is_v2:
+    if parsed.is_v2 or _has_routing_contract(source):
         raise HostIdentityError("routing-v2 tickets must use claim_contract()")
     existing = claim_suffix(source.name)
     if existing:
@@ -601,10 +614,10 @@ def claim_contract_current_host(ticket: Path | str, *, claim_host: str,
 
     The CLI counterpart that `claim_current_host` deliberately refuses for v2
     tickets (which carry a ROUTING_SCHEMA/SYSTEM_LEDGER contract). Verifies the
-    asserted claim host and self-slot, requires a routing-v2 ticket name, then
-    delegates the target, binding and ledger gates to `claim_contract`. With
-    `dry_run=True` nothing is renamed and the path the claim would take is
-    returned.
+    asserted claim host and self-slot, identifies routing-v2 tickets from the
+    name or schema field, then delegates the target, binding and ledger gates
+    to `claim_contract`. With `dry_run=True` the proposed path is returned
+    without renaming the ticket.
     """
     source = Path(ticket)
     if not source.is_file():
@@ -618,7 +631,7 @@ def claim_contract_current_host(ticket: Path | str, *, claim_host: str,
         parsed = parse_ticket_name(source.name)
     except RoutingContractError as exc:
         raise HostIdentityError(f"cannot claim invalid ticket name: {source.name}") from exc
-    if not parsed.is_v2:
+    if not parsed.is_v2 and not _has_routing_contract(source):
         raise HostIdentityError(
             "legacy tickets must use --claim-current-host, not claim_contract()"
         )
