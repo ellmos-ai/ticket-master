@@ -220,6 +220,10 @@ def init_queue(tickets_dir: Path | str) -> Path:
     return base
 
 
+class UnverifiedTicketQueueError(ValueError):
+    """The requested path could not be verified as a live ticket queue."""
+
+
 def require_verified_queue_root(tickets_dir: Path) -> Path:
     """Return *tickets_dir* only when it identifies an intentional queue.
 
@@ -238,7 +242,7 @@ def require_verified_queue_root(tickets_dir: Path) -> Path:
     base = resolve_queue_alias(tickets_dir)
     problem = queue_location_problem(base)
     if problem:
-        raise ValueError(
+        raise UnverifiedTicketQueueError(
             f"tickets_dir is not a live ticket queue: {problem}. Use the configured live queue "
             "(\"tickets_dir\" in config/ticket-master.config.json) instead."
         )
@@ -249,7 +253,7 @@ def require_verified_queue_root(tickets_dir: Path) -> Path:
     if _has_legacy_contract(base):
         return base
 
-    raise ValueError(
+    raise UnverifiedTicketQueueError(
         f"tickets_dir is not a verified ticket queue: {base}. "
         "Refusing to create queue directories. A queue root is created only by the command "
         f'python "{_INIT_QUEUE_SCRIPT}" --init-queue "{base}" '

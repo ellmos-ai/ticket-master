@@ -7,6 +7,7 @@ from concurrent.futures import ThreadPoolExecutor
 import sys
 import uuid
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 
@@ -606,6 +607,104 @@ def test_fail_open_fallback_writes_verlauf_note_and_pending_lease_without_secret
     text2 = claimed2.read_text(encoding="utf-8")
     assert f"{today} | ticket-master@HOST-A | Claim ohne Lease (Fallback Dateibetrieb): no lease token available" in text2
     assert bach_lease.is_pending_lease_entry(_cached(tmp_path)[tid2])
+
+
+
+@pytest.mark.parametrize("already_claimed", [False, True], ids=["new-claim", "own-claim"])
+def test_claim_cli_reports_file_claim_when_fallback_note_replace_fails(
+        tmp_path, lead, monkeypatch, capsys, already_claimed):
+    cfg = dict(bach_lease.load_config(), fail_open=True)
+    monkeypatch.setattr(bach_lease, "load_config", lambda config=None: cfg)
+
+    def unauthorized(method, url, headers, body, timeout):
+        assert (method, url) == ("POST", "http://lead.invalid:1/api/tasks")
+        return 401, {}
+
+    monkeypatch.setattr(bach_lease, "_urllib_transport", unauthorized)
+    make_slot(tmp_path)
+    ticket = make_ticket(tmp_path, name=f"{TID}.HOST-A.txt" if already_claimed else f"{TID}.txt")
+    claimed = ticket.with_name(f"{TID}.HOST-A.txt")
+    before = ticket.read_bytes()
+    note_os = Mock(wraps=ticket_note.os)
+    note_os.replace.side_effect = PermissionError(13, "Access is denied", None, 5)
+    monkeypatch.setattr(ticket_note, "os", note_os)
+
+    command = ["--claim-current-host", str(ticket), "--host", "HOST-A", "--sync-root", str(tmp_path)]
+    try:
+        result = ticket_mover._cli(command)
+    finally:
+        # The file claim and pending marker survive even when the CLI raises.
+        assert list(ticket.parent.iterdir()) == [claimed]
+        assert claimed.read_bytes() == before
+        pending = _cached(tmp_path)[TID]
+        assert bach_lease.is_pending_lease_entry(pending)
+        assert not bach_lease.has_lease_capability(pending)
+
+    output = capsys.readouterr()
+    assert result == 0
+    assert output.out == f"CLAIMED: {claimed}\n"
+    assert "HTTP 401" in output.err
+    assert "Fallback VERLAUF note was not written" in output.err
+    assert "Access is denied" in output.err
+    note_os.replace.assert_called_once()
+
+    # A same-host retry during the same outage keeps the pending entry and claim.
+    command[1] = str(claimed)
+    assert ticket_mover._cli(command) == 0
+    assert capsys.readouterr().out == f"CLAIMED: {claimed}\n"
+    assert list(ticket.parent.iterdir()) == [claimed]
+    assert _cached(tmp_path)[TID] == pending
+    note_os.replace.assert_called_once()
+
+
+
+@pytest.mark.parametrize("readback", ["intact", "file-missing", "file-replaced", "queue-unverified"])
+def test_claim_cli_rechecks_claim_after_fallback_note_queue_refusal(
+        tmp_path, monkeypatch, capsys, readback):
+    monkeypatch.setattr(ticket_mover.socket, "gethostname", lambda: "HOST-A")
+    monkeypatch.setattr(bach_lease, "claim_lease_status", lambda *args, **kwargs: (False, "HTTP 401"))
+    make_slot(tmp_path)
+    ticket = make_ticket(tmp_path)
+    claimed = ticket.with_name(f"{TID}.HOST-A.txt")
+    before = ticket.read_bytes()
+    marker = ticket.parent.parent / ".ticket-master-queue"
+    marker_bytes = marker.read_bytes()
+    verify_queue = ticket_note.require_ticket_in_verified_queue
+
+    def reject_note_queue(path):
+        assert path == claimed and claimed.is_file() and not ticket.exists()
+        marker.unlink()
+        try:
+            return verify_queue(path)
+        finally:
+            if readback != "queue-unverified":
+                marker.write_bytes(marker_bytes)
+            if readback == "file-missing":
+                claimed.unlink()
+            if readback == "file-replaced":
+                # Keep the original file so the replacement cannot reuse its identity.
+                claimed.rename(tmp_path / "displaced-original.txt")
+                claimed.write_bytes(before)
+
+    monkeypatch.setattr(ticket_note, "require_ticket_in_verified_queue", reject_note_queue)
+
+    result = ticket_mover._cli([
+        "--claim-current-host", str(ticket), "--host", "HOST-A", "--sync-root", str(tmp_path),
+    ])
+    output = capsys.readouterr()
+    assert not ticket.exists()
+    if readback == "intact":
+        assert list(ticket.parent.iterdir()) == [claimed]
+        assert claimed.read_bytes() == before
+        assert result == 0, output.out
+        assert output.out == f"CLAIMED: {claimed}\n"
+        assert "Fallback VERLAUF note was not written" in output.err
+    else:
+        assert result == 1
+        assert output.out.startswith("REFUSED: ")
+        assert "Fallback VERLAUF note was not written" not in output.err
+        if readback == "file-replaced":
+            assert claimed.read_bytes() == before
 
 
 def test_fail_open_rollback_clears_pending_lease_when_rename_collides(tmp_path, lead, monkeypatch):
