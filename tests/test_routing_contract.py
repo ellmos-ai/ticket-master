@@ -8,6 +8,7 @@ import logging
 import sys
 import types
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 
@@ -18,6 +19,7 @@ if str(LIB) not in sys.path:
 import routing_contract as rc  # noqa: E402
 import ticket_audit  # noqa: E402
 import ticket_mover  # noqa: E402
+import ticket_note  # noqa: E402
 import ticket_writer  # noqa: E402
 from queue_helpers import verified_queue  # noqa: E402
 
@@ -1039,6 +1041,41 @@ def test_unbound_any_host_contract_uses_v2_claim_and_receipt(tmp_path, monkeypat
     assert solved.name == path.name
     assert rc.contract_errors(solved) == []
     assert rc.load_contract(solved).ledger[0]["status"] == "done"
+
+
+def test_claim_contract_cli_reports_file_claim_when_fallback_note_replace_fails(
+        tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(ticket_mover.socket, "gethostname", lambda: "HOST-B")
+    monkeypatch.setattr(ticket_mover.bach_lease, "claim_lease_status",
+                        lambda *args, **kwargs: (False, "HTTP 401"))
+    _make_workstation_self_slot(tmp_path)
+    path = _actionable_v2_ticket(tmp_path)
+    ticket_note.update_ticket_note(path, status="ACTIONABLE")
+    claimed = path.with_name(f"{path.stem}.claim-HOST-B.txt")
+    note_os = Mock(wraps=ticket_note.os)
+    note_os.replace.side_effect = PermissionError(13, "Access is denied", None, 5)
+    monkeypatch.setattr(ticket_note, "os", note_os)
+
+    try:
+        result = ticket_mover._cli([
+            "--claim-contract-current-host", str(path), "--host", "HOST-B",
+            "--sync-root", str(tmp_path), "--agent", "ws-actionable@HOST-B",
+        ])
+    finally:
+        assert list(path.parent.iterdir()) == [claimed]
+        view = rc.load_contract(claimed)
+        assert view.fields["CLAIMED_BY_HOST"] == "HOST-B"
+        assert json.loads(view.fields["SYSTEM_LEDGER"])[0]["status"] == "claimed"
+        assert not rc.contract_errors(claimed)
+        content = claimed.read_text(encoding="utf-8")
+        assert "STATUS:        ACTIONABLE" in content
+        assert "Claim ohne Lease" not in content
+
+    output = capsys.readouterr()
+    assert result == 0
+    assert output.out == f"CLAIMED: {claimed}\n"
+    assert "Fallback VERLAUF note was not written" in output.err
+    note_os.replace.assert_called_once()
 
 
 def test_claim_contract_current_host_dry_run_leaves_ticket_unclaimed(tmp_path, monkeypatch):

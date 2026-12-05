@@ -4,6 +4,13 @@ All notable changes to ticket-master are documented here.
 
 ## [Unreleased]
 
+### Preserve file claim results when fallback logging fails (T-20261201-169184935)
+
+- An access error or a transient queue refusal while writing the fallback note could
+  abort the claim command after the ticket had already been claimed. Both commands
+  now return the claimed path and warn on stderr if the same file still belongs to
+  a verified queue. The pending BACH lease marker remains available for backfill.
+
 ### BACH lease: lease tasks stay out of the generic worker pool (T-20261129-475993187)
 
 - `bach_lease.BachLeaseClient.acquire`: `POST /api/tasks` sends `bind_repository: false`. Before, the lead bound the

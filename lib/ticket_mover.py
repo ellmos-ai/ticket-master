@@ -31,6 +31,7 @@ import json
 import os
 import re
 import socket
+import stat
 import sys
 import time
 from datetime import date, datetime, timezone
@@ -38,7 +39,7 @@ from pathlib import Path
 
 try:  # package import
     from .ticket_writer import (
-        TICKET_FILENAME_RE, _LIFECYCLE_SUBDIRS, iter_lifecycle_files, queue_root_of,
+        TICKET_FILENAME_RE, UnverifiedTicketQueueError, _LIFECYCLE_SUBDIRS, iter_lifecycle_files, queue_root_of,
         require_ticket_in_verified_queue, require_verified_queue_root,
     )
     from .config_paths import (
@@ -79,7 +80,7 @@ try:  # package import
     )
 except ImportError:  # direct import from lib on sys.path
     from ticket_writer import (
-        TICKET_FILENAME_RE, _LIFECYCLE_SUBDIRS, iter_lifecycle_files, queue_root_of,
+        TICKET_FILENAME_RE, UnverifiedTicketQueueError, _LIFECYCLE_SUBDIRS, iter_lifecycle_files, queue_root_of,
         require_ticket_in_verified_queue, require_verified_queue_root,
     )
     from config_paths import (
@@ -536,10 +537,31 @@ def _lease_take(source: Path, host: str, dry_run: bool) -> tuple[bool, str | Non
 
 
 def _record_fallback_verlauf(ticket: Path, *, host: str, reason: str) -> None:
-    """Append the visible fallback note after a fail-open file-only claim."""
+    """Append the fallback note without undoing an already established file claim."""
     worker = bach_lease.worker_id_for_host(host)
     line = f"{date.today().isoformat()} | {worker} | Claim ohne Lease (Fallback Dateibetrieb): {reason}"
-    update_ticket_note(ticket, verlauf=line)
+    try:
+        original = ticket.lstat()
+    except OSError as exc:
+        raise ClaimDeniedError(f"cannot verify file claim at {ticket}: {exc}") from exc
+
+    try:
+        update_ticket_note(ticket, verlauf=line)
+    except (OSError, UnicodeError, UnverifiedTicketQueueError) as exc:
+        # The note has its own queue check. A refusal here can be transient,
+        # but the return path must still identify the same file in a verified queue.
+        refusal = f"cannot verify file claim at {ticket} after the fallback note failed"
+        try:
+            require_ticket_in_verified_queue(ticket)
+            current = ticket.lstat()
+        except (OSError, UnverifiedTicketQueueError) as readback_error:
+            raise ClaimDeniedError(f"{refusal}: {readback_error}") from readback_error
+        if not (original.st_ino and stat.S_ISREG(current.st_mode) and os.path.samestat(original, current)):
+            raise ClaimDeniedError(f"{refusal}: file identity is unconfirmed") from exc
+        print(
+            f"WARNING: file-only claim for {ticket}. Fallback VERLAUF note was not written: {exc}",
+            file=sys.stderr,
+        )
 
 
 def _lease_warn(ticket_name: str, outcome: str, result_ref: str = "", *,
