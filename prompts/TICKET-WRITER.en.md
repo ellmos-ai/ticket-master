@@ -1,7 +1,7 @@
 > # ⚠️ SUPERSEDED — this role now lives as its own module
 >
 > **Since 2026-08-15 SIG-TU/TICKET-WRITER has moved out to
-> [`ellmos-ai/system-auditor`](https://github.com/ellmos-ai/system-auditor).**
+> [`open201miles/system-auditor`](https://github.com/open201miles/system-auditor).**
 > The authoritative prompt is `prompts/AUDITOR.de.md` there; this text remains only as a
 > record of origin and is no longer maintained.
 >

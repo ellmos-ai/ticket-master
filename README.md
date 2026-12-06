@@ -38,7 +38,7 @@ multi-provider (Claude Code, Codex, agy/Gemini).
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![Attribution: NOTICE](https://img.shields.io/badge/Attribution-NOTICE-blue.svg)](NOTICE)
 [![Version](https://img.shields.io/badge/version-1.12.0-blue.svg)](VERSION)
-[![CI](https://github.com/ellmos-ai/ticket-master/actions/workflows/tests.yml/badge.svg)](https://github.com/ellmos-ai/ticket-master/actions/workflows/tests.yml)
+[![CI](https://github.com/open201miles/ticket-master/actions/workflows/tests.yml/badge.svg)](https://github.com/open201miles/ticket-master/actions/workflows/tests.yml)
 [![Pytest Status](https://img.shields.io/badge/pytest-808%20passed-brightgreen.svg)](tests/)
 [![Python](https://img.shields.io/badge/python-3.10%20%7C%203.11%20%7C%203.12%20%7C%203.13-blue.svg)](pyproject.toml)
 [![Privacy](https://img.shields.io/badge/privacy-100%25%20Local--First%20%7C%20Zero--Egress-success.svg)](#sec-05)
@@ -60,7 +60,7 @@ multi-provider (Claude Code, Codex, agy/Gemini).
 > [!NOTE]
 > AI agents and RAG indexers can find machine-readable context, search phrases, entry points, and discovery metadata in [llms.txt](llms.txt).
 
-**Release status:** `v1.12.0` — `VERSION` and `pyproject.toml` both report `1.12.0`; this release adds the optional `system-auditor` bridge (`lib/auditor_bridge.py`: spawn/skip verdict, sparmodus gate, findings-to-tickets dedup) plus the previously unreleased TM shorthand/boot short-help and fail-closed queue-ID gate work. It follows the `v1.11.3` PEP 639/SPDX license metadata patch, the non-mutating single-ticket `--dry-run` preview in `v1.11.2`, the `v1.11.0` routing-v2 release, and the earlier `v1.10.0` extraction of TICKET-WRITER/SIG-TU into `ellmos-ai/system-auditor`. No separate publication (PyPI, npm, …) is claimed.
+**Release status:** `v1.12.0` — `VERSION` and `pyproject.toml` both report `1.12.0`; this release adds the optional `system-auditor` bridge (`lib/auditor_bridge.py`: spawn/skip verdict, sparmodus gate, findings-to-tickets dedup) plus the previously unreleased TM shorthand/boot short-help and fail-closed queue-ID gate work. It follows the `v1.11.3` PEP 639/SPDX license metadata patch, the non-mutating single-ticket `--dry-run` preview in `v1.11.2`, the `v1.11.0` routing-v2 release, and the earlier `v1.10.0` extraction of TICKET-WRITER/SIG-TU into `open201miles/system-auditor`. No separate publication (PyPI, npm, …) is claimed.
 
 ---
 
@@ -113,7 +113,7 @@ The system is designed with a strict local-first philosophy: all queues, tickets
 | **Atomic Multi-System Claims** | Multi-host safe claim protocol (`.claim-<host>-<ts>`) using atomic filesystem operations; zero database dependencies or sync conflicts. |
 | **Deterministic Fallback Chains** | Configured multi-tier fallback chains ensure tasks never get lost if a preferred provider is unavailable, rate-limited, or offline. |
 | **Informal Intake & Formalization** | Automatically ingests raw text files dropped into `INBOX/`, formalizing them with byte-identical `ORIGINALTEXT` preservation and safe archiving. |
-| **Auditor Bridge & Sparmodus Gate** | Seamlessly interfaces with `ellmos-ai/system-auditor`, converting audit findings to draft tickets while respecting token-budget sparmodus states. |
+| **Auditor Bridge & Sparmodus Gate** | Seamlessly interfaces with `open201miles/system-auditor`, converting audit findings to draft tickets while respecting token-budget sparmodus states. |
 | **Trithon Shadow Projection (Phase 1)** | Builds a local, pointer-only SQLite projection with atomic rebuilds, idempotent imports, crash recovery, and a no-op mock executor; it never changes ticket files or starts a production runtime. |
 | **Messages-Line Contract Foundation** | Adds text message tickets with stable message/thread/receipt IDs, a persistent per-message acknowledgement ledger, and pointer-only log-source registration; it does not send messages or create a transport queue. |
 | **Zero External Runtime Dependencies** | Core functionality runs entirely on the pure Python standard library (`dependencies = []`), ensuring maximum portability and stability. |
@@ -184,7 +184,7 @@ The following matrix compares `ticket-master` against existing issue tracking, a
 - **`INV-CLAIM-04` (Atomic Multi-System Claim Convention):** Multi-host coordination relies entirely on atomic filesystem rename operations (`.claim-<host>-<ts>`). No external database servers, no lock files, and no cloud-provider lockouts. Exception: the opt-in `bach_lease` coupling (off by default) additionally takes a lease on a central task DB before a claim.
 - **`INV-COMPANION-05` (Token-Saving Companion Pattern):** When processing sequences of tickets within the same domain, a companion sub-agent is spawned once and reused, amortizing orientation cost and significantly reducing overall token consumption.
 - **`INV-INTAKE-06` (Informal Intake & Byte-Preserving Formalization):** Formless notes dropped into `INBOX/` without a ticket prefix are safely formalized via `ticket_writer.py --from-file`, preserving the exact original wording in an `ORIGINALTEXT` block and moving the source into `INBOX/_formalisiert/` without deleting it.
-- **`INV-AUDITOR-07` (Auditor Bridge & Fail-Closed Sparmodus Gate):** The bridge to `ellmos-ai/system-auditor` enforces active sparmodus/notaus token budgets, preventing unnecessary runs and converting audit findings into actionable draft tickets with automatic deduplication.
+- **`INV-AUDITOR-07` (Auditor Bridge & Fail-Closed Sparmodus Gate):** The bridge to `open201miles/system-auditor` enforces active sparmodus/notaus token budgets, preventing unnecessary runs and converting audit findings into actionable draft tickets with automatic deduplication.
 - **`INV-UNPRIV-08` (Unprivileged User-Mode Operation — `RunAsInvoker`):** All CLI tools, launchers, and scripts execute strictly with standard user permissions without administrative elevation, root rights, or UAC elevation.
 - **`INV-PORTABLE-09` (Zero Mandatory Runtime Dependencies):** The core package and command-line interfaces execute entirely on the Python standard library (`dependencies = []`). Optional integrations like `clutch-router` are isolated as cleanly defined extras.
 - **`INV-SLA-10` (Transparent Open-Source Governance & 48h Security SLA):** Standard MIT license, open PEP 621/639 metadata, automated cross-platform CI matrix testing on Python 3.10–3.13, and a committed 48-hour response SLA for security disclosures.
@@ -320,7 +320,7 @@ sequenceDiagram
                                   ▼
        [ GATE 3 & 4: Dispatcher, Fallback Chain & Delegation ]
        - Direct Sub-Agent Execution (Claude Code / Codex / agy)
-       - Sibling Bridge: lib/auditor_bridge.py ──► [ ellmos-ai/system-auditor ]
+       - Sibling Bridge: lib/auditor_bridge.py ──► [ open201miles/system-auditor ]
        - Sparmodus / Token-Budget Gating (spar_gate: standard / spar / notaus)
        - Optional Routing v2 Bridge ─────────────► [ ellmos-ai/clutch-router ]
                                   │
@@ -377,7 +377,7 @@ sequenceDiagram
 ### TICKET-WRITER has become `system-auditor`
 
 The auditing role that used to live here now has its own home:
-**[`ellmos-ai/system-auditor`](https://github.com/ellmos-ai/system-auditor)**.
+**[`open201miles/system-auditor`](https://github.com/open201miles/system-auditor)**.
 
 **Why it left.** A role that reads across *all* policy, decision and memory stores of a system is not a ticket module — it only used tickets as its output channel. The relocation note in `prompts/TICKET-WRITER.de.md` had said so since 2026-07-31 ("possibly not a ticket module but a domain of its own"); this resolves it.
 
@@ -389,7 +389,7 @@ The auditing role that used to live here now has its own home:
 
 ### Auditor bridge (optional, only if `system-auditor` is installed)
 
-`lib/auditor_bridge.py` is a thin, opt-in bridge to the sibling [`system-auditor`](https://github.com/ellmos-ai/system-auditor) module. When both are installed on a host, the TICKET-MASTER prompt's step **(c6)** can spawn and *supervise* a system-auditor run at session start (time-triggered, off by default), skip it while a Claude Code sparmodus/notaus token-budget stage is active, and turn its `findings/*.md` into draft INBOX tickets (`--findings-to-tickets`). A codeword (`audit!` by default, `auditor_bridge.codeword` in config) spawns one manually regardless of the trigger.
+`lib/auditor_bridge.py` is a thin, opt-in bridge to the sibling [`system-auditor`](https://github.com/open201miles/system-auditor) module. When both are installed on a host, the TICKET-MASTER prompt's step **(c6)** can spawn and *supervise* a system-auditor run at session start (time-triggered, off by default), skip it while a Claude Code sparmodus/notaus token-budget stage is active, and turn its `findings/*.md` into draft INBOX tickets (`--findings-to-tickets`). A codeword (`audit!` by default, `auditor_bridge.codeword` in config) spawns one manually regardless of the trigger.
 
 The bridge never recomputes system-auditor's own window/rotation/due-ness logic or keeps a second timestamp store — `decide()` only asks the installed CLI and the existing sparmodus hook, then combines their answers. All four building blocks (`detect_auditor()`/`due_check()`/`spar_gate()`/`findings_to_tickets()`) are plain, independently testable functions; see `lib/auditor_bridge.py`'s module docstring and `config/ticket-master.config.example.json`'s `auditor_bridge` block for the full contract.
 
@@ -460,7 +460,7 @@ python lib/boot_menu.py --offer
 
 ```bash
 # 1. Clone the repository
-git clone https://github.com/ellmos-ai/ticket-master.git
+git clone https://github.com/open201miles/ticket-master.git
 cd ticket-master
 
 # 2. Copy and edit the config
@@ -804,15 +804,15 @@ Part of the [ellmos-ai](https://github.com/ellmos-ai) multi-agent infrastructure
 
 | Tool | Organization | Description |
 |------|--------------|-------------|
-| [clutch](https://github.com/ellmos-ai/clutch) | ellmos-ai | Adaptive multi-model LLM router & agent execution gear |
-| [coma](https://github.com/ellmos-ai/coma) | ellmos-ai | Local agent job files and process startup/status |
-| [agent-ops-stack](https://github.com/ellmos-ai/agent-ops-stack) | ellmos-ai | Fetches this repository from its manifest and reports the declared `ticket-routing` role; follow this project's instructions for setup. |
+| [clutch](https://github.com/open201miles/clutch) | ellmos-ai | Adaptive multi-model LLM router & agent execution gear |
+| [coma](https://github.com/open201miles/coma) | ellmos-ai | Local agent job files and process startup/status |
+| [agent-ops-stack](https://github.com/open201miles/agent-ops-stack) | ellmos-ai | Fetches this repository from its manifest and reports the declared `ticket-routing` role; follow this project's instructions for setup. |
 | [swarm-ai](https://github.com/ellmos-ai/swarm-ai) | ellmos-ai | Swarm intelligence and autonomous agent consensus engine |
-| [system-explorer](https://github.com/ellmos-ai/system-explorer) | ellmos-ai | Local system discovery and hardware resource monitor |
-| [policy-registry](https://github.com/ellmos-ai/policy-registry) | ellmos-ai | Unified agent permission and policy management engine |
-| [sqlite-transit-sync](https://github.com/ellmos-ai/sqlite-transit-sync) | ellmos-ai | Multi-agent state synchronization via SQLite WAL journals |
-| [workflowhooker](https://github.com/ellmos-ai/workflowhooker) | ellmos-ai | Event hooks and agent workflow automation triggers |
-| [memoryhooker](https://github.com/ellmos-ai/memoryhooker) | ellmos-ai | Transparent SQLite/FTS5 working memory capture for agents |
+| [system-explorer](https://github.com/open201miles/system-explorer) | ellmos-ai | Local system discovery and hardware resource monitor |
+| [policy-registry](https://github.com/open201miles/policy-registry) | ellmos-ai | Unified agent permission and policy management engine |
+| [sqlite-transit-sync](https://github.com/open201miles/sqlite-transit-sync) | ellmos-ai | Multi-agent state synchronization via SQLite WAL journals |
+| [workflowhooker](https://github.com/open201miles/workflowhooker) | ellmos-ai | Event hooks and agent workflow automation triggers |
+| [memoryhooker](https://github.com/open201miles/memoryhooker) | ellmos-ai | Transparent SQLite/FTS5 working memory capture for agents |
 | [DevCenter](https://github.com/dev-bricks/DevCenter) | dev-bricks | Developer control plane, repository dashboard & environment manager |
 | [CodeBox](https://github.com/dev-bricks/CodeBox) | dev-bricks | Polyglot code snippet manager & developer workbench |
 | [safe-start-for-codex](https://github.com/dev-bricks/safe-start-for-codex) | dev-bricks | Safe starter and permission isolator for Codex CLI sessions |
@@ -849,7 +849,7 @@ This project is an unpaid open-source donation. Liability is limited to intent a
 
 ### Security Disclosures & Response SLA
 
-- Vulnerability reports should be submitted privately via [GitHub Security Advisories](https://github.com/ellmos-ai/ticket-master/security/advisories/new) or directly to the maintainer.
+- Vulnerability reports should be submitted privately via [GitHub Security Advisories](https://github.com/open201miles/ticket-master/security/advisories/new) or directly to the maintainer.
 - **48 Hours:** Initial acknowledgement of received vulnerability disclosures.
 - **5 Business Days:** Initial security assessment, severity classification, and triage.
 - Details and German policy: [`SECURITY.md`](SECURITY.md).

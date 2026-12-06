@@ -54,7 +54,7 @@ The software adheres to ten foundational governance and runtime invariants:
 
 | Package | Version Spec | License | Scope | Purpose |
 |---------|-------------|---------|-------|---------|
-| [clutch-router](https://github.com/ellmos-ai/clutch) | `>=0.5,<0.6` | MIT | `[routing-v2]` | Optional Clutch v2 integration and intent matching |
+| [clutch-router](https://github.com/open201miles/clutch) | `>=0.5,<0.6` | MIT | `[routing-v2]` | Optional Clutch v2 integration and intent matching |
 
 ---
 
