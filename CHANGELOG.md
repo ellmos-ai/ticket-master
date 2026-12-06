@@ -4,6 +4,169 @@ All notable changes to ticket-master are documented here.
 
 ## [Unreleased]
 
+### Preserve file claim results when fallback logging fails (T-20261201-169184935)
+
+- An access error or a transient queue refusal while writing the fallback note could
+  abort the claim command after the ticket had already been claimed. Both commands
+  now return the claimed path and warn on stderr if the same file still belongs to
+  a verified queue. The pending BACH lease marker remains available for backfill.
+
+### BACH lease: lease tasks stay out of the generic worker pool (T-20261129-475993187)
+
+- `bach_lease.BachLeaseClient.acquire`: `POST /api/tasks` sends `bind_repository: false`. Before, the lead bound the
+  lease task to its default repository, its generic workers accepted it as ordinary work and ran the ticket title as a
+  job; each expired or returned lease handed the ticket to the next worker. Without a binding they refuse it
+  (`repository_unverified`). Leads that do not know the field ignore it. Tasks created before this change keep their
+  binding. Test: `tests/test_bach_lease.py::test_claim_takes_lease_then_renames_and_is_idempotent`.
+
+### Companion quota floor: unusable `window_minutes` makes a named window unknown (T-20261129-279503568)
+
+- `companion_dispatch._window_kind`: a window that carries `window_minutes` is classified by it alone; when the value is
+  present but unusable (string, NaN, inf, bool) the window is unknown and gets the stricter of both floors,
+  also when it is named `five_hour`/`5h`. Before, such a window fell back to its name and got the five-hour floor. The name
+  decides only when `window_minutes` is absent or `null` (Claude's `five_hour`/`seven_day`). Not reachable from the native
+  sources today (follow-up of the review of #91); test cases in `tests/test_companion_model_quota.py`.
+
+### Companion quota floor: the threshold belongs to the window (T-20261129-448157321)
+
+- `auditor_bridge._load_thresholds(path, window="five_hour")`: for `seven_day` it reads `thresholds_seven_day` of the
+  budget guard config and, like the hook (`token_budget_guard._load_weekly_thresholds`), falls back per key to the
+  weekly defaults 80/97 (`DEFAULT_WEEKLY_THRESHOLDS`), not to the five-hour value. The default call and the audit gate
+  (`spar_gate`) are unchanged.
+- `companion_dispatch`: a provider window is classified by its measured length. Codex reports `primary`/`secondary`
+  with `window_minutes` (today `primary` = 10080, i.e. the weekly window, `secondary` = null): up to 300 minutes uses the
+  five-hour floor (`100 - thresholds.sparmodus_used_pct`), 10080 minutes or more the seven-day floor
+  (`100 - thresholds_seven_day.sparmodus_used_pct`). The name (`five_hour`/`5h`, `seven_day`/`7d`/`weekly`, as Claude
+  reports them) is only used when no usable `window_minutes` is given. A window that cannot be classified and the
+  top-level `remaining_percent` are measured against the stricter of both floors (fail-closed; before, they got the
+  five-hour floor). With today's config both floors are 80, so nothing changes in practice; the refusal message names
+  the seven-day floor when it differs.
+- Tests in `tests/test_companion_model_quota.py` (Codex `primary` of 10080 minutes first; 5h 80 / 7d 60; slot order;
+  minutes over name; unknown windows and top-level; weekly defaults without a section).
+
+### Companion: Codex child runs in `workspace-write` (T-20261129-312552690, source review A5)
+
+- `companion_dispatch`: the AgentLauncher child of a Codex companion starts with `permission_mode="workspace-write"`
+  (writes only in the SDK work tree, network off, no prompts) instead of `restricted`, which started Codex without
+  sandbox flags. Other providers stay `restricted`.
+- No key for extra writable directories: that is a rights decision that is still open. Writes are limited to the SDK
+  work tree and the launcher's standard temp directories (negative control in
+  `tests/test_companion_workspace_write.py`, incl. the real launcher argv where `agent_launcher` is importable).
+- Docs (DE/EN) describe the mode; `umbruch` is no longer listed
+  under "blocked until" in `SESSION_PROFILE.*.md` (#89 review follow-up).
+
+### Session profile: `umbruch` can be cleared per area (T-20261129-312552690)
+
+- `session_profile.AREA_ACTIVATABLE` now includes `umbruch`: since A15 (#87, merged and second-reviewed) it is
+  report-only (`umbruch.mode`, rule text) and blocks or publishes nothing, so `active_areas` may name it under
+  `runtime_compatibility: pending`. `companion` and `audit` stay rejected per area (they start agents / open source-review
+  conditions A10/A11) and remain reachable only through the global `active`. Error text, docs (DE/EN) and tests updated.
+
+### Companion: per-role model and effort (T-20261128-991482286, source review A4)
+
+- New profile field `settings.companion.role_models` (`{taskwriter|tasksolver|maintainer: {"model", "effort"}}`,
+  validated in `session_profile`). `dispatch_companion` uses an entry instead of TASKPLAN's model/effort (provider and
+  role are still checked against TASKPLAN; without an entry nothing changes). Fail-closed before the attempt: the model
+  is `low-medium` and matches the admission; the effort is in the model's `effort_levels` (no `xhigh` for gpt-6-luna) and
+  at most the `reasoning_effort` ceiling of its `worker`/`light_worker` tier (higher ceiling if in both; none = stop).
+- Matrix hardening (#85 review): a malformed matrix (`tiers`/`providers` as a list, `models` not a list, ...) is a clean
+  `ValueError`; docs state that only a tier's `model_id` counts (not `reviewer_model_id` / `alt_model_id`).
+- Tests in `tests/test_companion_role_models.py`; the shared matrix fixture now carries `effort_levels` and tier ceilings.
+
+### umbruch: interactive vs automation (T-20261128-991482286, source review A15)
+
+- Prompt (c8) DE/EN: an interactive run executes merge and deploy in the same turn after a publication-linked approval and
+  proves it live; an automation run takes only the slow path (PR, second review or bot merge, live with the next regular
+  deploy run) and never publishes immediately.
+- `session_boot.py --report` returns `umbruch.mode` (`interactive` default; `automation` via `--automation` or
+  `TM_AUTOMATION=1`, unclear values count as automation), a mode-specific `rule` and `gate: false`. Information only:
+  it blocks and publishes nothing. The former `rule` text moved to `umbruch.approval`.
+- The prompt, the report text and the docs now carry the whole rule "publish: interactive immediately, automation slowly":
+  scope (repos whose live state comes from their own deploy step from `main`, e.g. `umbruch-website`), "a merge into `main`
+  counts there as a delayed publication", and "changes that need approval must not sit open as a mergeable PR before the
+  approval; use a branch without a PR or a closed PR". The slow path applies to already approved changes only.
+- The report key `umbruch.rule` now carries the mode-specific text; the former text is `umbruch.approval` (no consumer in
+  the repo, `~/.claude`, `_control-center` or task-master).
+- Tests in `tests/test_umbruch_mode.py` (contract sentences DE/EN, report text, docs).
+
+### Resolver-only run for old companion attempts (T-20261128-991482286)
+
+- New `python lib/session_boot.py --reconcile-companion` (`companion_dispatch.reconcile_attempts`): runs the automatic
+  resolver over all unregistered attempts under the dispatch lock and never starts anything (no admission, no TASKPLAN, no
+  `AgentLauncher.start`). Same rules and log as the resolver inside `dispatch_companion`, so attempts without an
+  `elevated` field are resolved only by an elevated run. Result: `abandoned` / `blocked` per attempt (with hint); one
+  blocked attempt does not hide the others.
+- The documented way out for old attempts is this command instead of an elevated dispatch (which would have started an
+  elevated companion).
+
+### Companion: model class from the role matrix, quota floor (T-20261128-991482286, source review A6/A7)
+
+- `companion_dispatch`: the model class is derived from the canonical role matrix (`models.local.json`, schema 1.x,
+  tiers `worker`/`light_worker` = low-medium) instead of the controlling agent's attestation. Unknown/deprecated model,
+  model without a tier, unsupported schema, missing or unreadable file stop before the attempt; a contradicting
+  admission `model_class` is refused. Path: `TM_MODEL_MATRIX`, `settings.companion.model_matrix`, host-neutral defaults.
+- The quota gate uses the audit gate's thresholds (same loader, `sparmodus_used_pct`, default 80): the remaining quota of
+  every window must exceed `100 - threshold` percent, otherwise no start.
+- Tests in `tests/test_companion_model_quota.py`; the shared test fixture writes a minimal matrix and pins the thresholds.
+
+### Prompt rule "no claim, no start, not even natively" and companion doc follow-ups (T-20261128-309481012)
+
+- Prompt step (c8) DE/EN: a companion may only be started after a successful `--claim-companion` for exactly that session
+  ID, on the SDK route and for a native agent spawn alike (source review A9); missing runtime/model/slot/quota now means
+  "do not acknowledge and do not start".
+- `docs/COMPANION_DISPATCH.de.md` and new `.en.md` summary: the way out for old attempts without an `elevated` field
+  (only an elevated resolver run resolves them) and the no-claim-no-start rule.
+- Scope: the rule covers only the automatic role companion; an explicit `spawn` from the role menu and the ticket-series
+  companion pattern are expressly not affected (second review).
+- Contract test pins the rule in both prompt languages and the elevated way out in both docs.
+
+### One source of truth for the audit verdict (T-20261128-309481012, source review A10)
+
+- Boot step (c6) `auditor_bridge.py --check` and the session report (c8) used different `enabled` sources
+  (`auditor_bridge.enabled` = disabled vs. forced on = spawn). `auditor_bridge._bridge_config` now takes `enabled` from the
+  session profile's effective `audit.enabled` (wish and runtime clearance; invalid profile = disabled) and only falls back
+  to `auditor_bridge.enabled` when no profile exists. `report()` no longer forces `enabled=True` and returns the same
+  verdict shape (`action: disabled` with a reason instead of `disabled-by-profile`). The `--manual` codeword path is unchanged.
+- Prompts DE/EN (c6, c8) describe the single source.
+
+### Companion: automatic resolver for unregistered start attempts (T-20261128-309481012)
+
+- `companion_dispatch`: an attempt with no AgentLauncher registry record and no acceptance evidence no longer blocks every
+  later dispatch of the OS user forever (source review A2). Under the dispatch lock it is marked `abandoned` and logged
+  (`.companion-reconcile.log`) only if it is older than 15 minutes, names its work dir/cwd, and a complete process scan
+  finds no live child created since the attempt (command line carries the dispatch name, or cwd inside the work dir).
+  Live, unknown (psutil missing, unreadable own process) or recent state stays blocked: no double start. The claim itself
+  is never restarted.
+- Elevated children: a process with an unreadable owner created since the attempt makes the scan `unknown` unless the
+  attempt was explicitly not elevated (`elevated: false`, recorded at start) or the resolver itself is elevated; records
+  without the field count as elevated.
+- The reconcile log names the resolver (`resolved_by`: session, pid, host) and is written (O_APPEND, fsync) before the
+  attempt is marked `abandoned`; if either write fails the attempt stays blocked.
+- The attempt record now follows the start: `launcher-raised`, `start-not-certified`, `ack-unavailable`, `accepted`.
+- Tests in `tests/test_companion_reconcile.py`.
+
+### Session profile: per-area activation, secret filter for attention (T-20261128-112752739)
+
+- `session_profile`: optional top-level `active_areas` lifts the global `runtime_compatibility: pending` block for exactly
+  the named read-only areas (`approval_routing`, `decision_draw`, `attention`); the requested `enabled` wish
+  still has to be true. Profiles without the field behave exactly as before. Unknown names, case variants, duplicates,
+  non-string elements and non-list values raise `invalid active_areas` (nothing runs); `companion`, `audit` and `umbruch`
+  are rejected on purpose (open source-review conditions) and stay reachable only through the global `active`.
+  Effective settings now report `active_areas`.
+- `attention_report`: secret-like values (`password=`, `token:`, `api_key=`, `Authorization:`, `Bearer ...`) are replaced
+  by `[REDACTED]` before a log line enters the boot report (source review A14).
+- Tests for the per-area gate, the companion block, redaction, and `decision_sources` failure/unconfigured paths
+  (source review A17). New docs `docs/SESSION_PROFILE.de.md` / `.en.md`.
+
+### Error-body read reset no longer aborts lease calls (T-20261128-853588345)
+
+- `bach_lease._urllib_transport`: a `ConnectionResetError` (or other `OSError`/timeout) while reading an HTTP error body is caught; the status code is returned with an empty body, so 401 stays 401 and `fail_open` keeps working instead of ending in a traceback.
+
+### Lease renewal without queue root and neutral test host names
+
+- `ticket_mover --renew-leases` without a resolvable queue root now exits `1` and renews nothing, instead of skipping the cache hygiene and renewing INBOX/UNKNOWN leases too (#72).
+- Tests and README use neutral host names (HOST-A..HOST-D); `.gitignore` conflict-copy patterns keep the real names (#73).
+
 ### Confirmed BACH lease releases and explicit reasons (BACH #4221)
 
 - Coordinate all cache writers with a short process lock and compare the current exact capability before updating or removing it; delayed HTTP replies cannot erase a replacement lease or unrelated ticket changes.

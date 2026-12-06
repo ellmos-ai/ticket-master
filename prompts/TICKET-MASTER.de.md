@@ -604,7 +604,7 @@ besitzt) und den bestehenden Sparmodus-Hook, und kombiniert deren Antworten.
 |---|---|
 | `spawn` | Einen system-auditor-Lauf als **betreuten** Subagenten starten. "Betreuen" heißt: Ergebnis abholen, die neu entstandenen `findings/*.md` sichten, und danach den Bridge-Abgleich (unten) ausführen, damit offene Findings als INBOX-Tickets landen — nicht nur starten und vergessen. |
 | `skip` | Nichts tun. Grund steht in `reason`/`spar_gate` (nichts fällig, oder Sparmodus/Notaus aktiv — ein Audit ist ein Mehr-Agenten-Lauf, genau das, was der Sparmodus stoppen soll). |
-| `disabled` | `auditor_bridge.enabled` ist `false` (Default, konservativ). Einmal sichtbar vermerken, dann weiter — kein Fehler. |
+| `disabled` | Audit ist aus: Mit Sitzungsprofil entscheidet allein dessen effektives `audit.enabled` (Wunsch **und** Freigabe), sonst `auditor_bridge.enabled` (Default `false`, konservativ). Einmal sichtbar vermerken, dann weiter — kein Fehler. |
 | `absent` | `system-auditor` ist auf diesem Host nicht installiert. Einmal sichtbar vermerken, dann weiter — kein Fehler. |
 | `unknown` | Ein nötiges Signal (Sparmodus-Stand, `reports_dir`) war nicht ermittelbar. Sichtbar vermerken; NICHT wie `skip` behandeln — ein unbekannter Zustand ist keine bestätigte Fälligkeits-/Sparmodus-Auskunft. |
 
@@ -698,7 +698,9 @@ nur Datum bleibt die Randstunde unbestimmt. Undatierte Zeilen fehlen; offene Zus
 aktuell rücklesen, Routineerfolge weglassen, Quellenabdeckung und Lesefehler
 nennen.
 
-Bei `audit.enabled` den vorhandenen `auditor_bridge.decide()`-Verdikt verwenden.
+Bei `audit.enabled` den vorhandenen `auditor_bridge.decide()`-Verdikt verwenden. Das ist
+dasselbe Verdikt wie in (c6): beide lesen die Freigabe aus dem Sitzungsprofil
+(`auditor_bridge._bridge_config`), es gibt kein zweites, abweichendes Ergebnis.
 Nur bei `action=spawn` und tatsächlichem Budget, Cooldown, freiem hohen Modell
 und Betreuung einen fälligen Astra-/Opus-5.5-Lauf starten; dessen Rotation
 und Fälligkeit nicht nachrechnen.
@@ -710,7 +712,14 @@ Grenze: das persönliche `max_luna` (eins oder zwei) und höchstens ein Sol/Astr
 aktuelle Sitzungsgrenzen zusätzlich beachten. Niedrig/mittel bezeichnet das
 Modell, nicht die Aufgabenschwierigkeit. Mit autoritativer Session-ID
 `python -X utf8 lib/session_boot.py --claim-companion <ID>` exklusiv vormerken.
-Bestehendes `pending` erst klären, keine zweite Instanz starten. Rolle mit
+Bestehendes `pending` erst klären, keine zweite Instanz starten. **Ohne
+erfolgreichen Claim kein Start, auch nicht nativ:** Nur wenn `--claim-companion`
+für genau diese Session-ID ein `pending` (neu oder bestehend und geklärt) liefert,
+darf der Companion gestartet werden; bei `disabled`, Fehler oder fehlendem Claim
+startet weder der SDK-Pfad noch ein nativer Agent-Spawn. Das gilt für den
+automatischen Rollen-Companion dieses Absatzes. Ein ausdrücklich vom Nutzer im
+Rollenmenü gewählter `spawn` und das Companion-Muster für Ticket-Serien sind
+davon nicht berührt. Rolle mit
 sinnvollem Auftrag tatsächlich dispatchen. Für den optionalen AgentLauncher-SDK-
 Pfad nach frischem nativen Management- und Quotenreadback einen privaten,
 höchstens zwei Minuten gültigen Admission-Beleg für genau Session, Claim, Rolle,
@@ -726,7 +735,7 @@ Attempt und Registryprozess prüfen; denselben Claim nicht erneut starten.
 Freitext, ein bloßer Launcher-Exitcode oder ein nativer Chat-Spawn ohne
 lesbaren Annahmebeleg bleiben `pending`. Fehlt die optionale Runtime, das
 konfigurierte Modell, ein freier Slot oder ein belastbarer Quotenreadback,
-ebenfalls nicht quittieren. Ergebnis betreuen.
+ebenfalls nicht quittieren **und nicht starten**. Ergebnis betreuen.
 Bei fehlendem Slot/Gate den Rest in derselben Session offen halten. Das
 manuelle Rollenmenü bleibt; sein Enter-Default gilt bei ausgeschalteter
 persönlicher Automatik.
@@ -736,6 +745,57 @@ Manuskriptversion Modellreviews ersetzen. Ist sie klar mit „veröffentlichen�
 oder einer benannten Publikationsvorlage verbunden, autorisiert sie auch die
 Publikation. Version und Provenienz getrennt festhalten. Die allgemeine
 Präferenz genehmigt weder ungeprüfte Inhalte noch eine beliebige Fassung.
+**Geltungsbereich:** Repos, deren Live-Stand per eigenem Deploy-Schritt aus `main`
+entsteht (z. B. `umbruch-website` mit `publish.ps1`/`publish.sh`).
+**Interaktiver Lauf:** Gibt der Nutzer im Gespräch eine veröffentlichungsbezogene
+Freigabe, werden Merge und Deploy sofort im selben Zug ausgeführt und live per
+Readback belegt. **Automationslauf:** nur der langsame Weg und nur für bereits
+freigegebene Änderungen (PR, Zweitprüfung bzw. Bot-Merge, live erst mit dem nächsten
+regulären Deploy-Lauf), nie sofortiges Veröffentlichen, auch mit hinterlegter
+Freigabe. Ein Merge nach `main` gilt dort als verzögerte Veröffentlichung:
+Freigabepflichtige Änderungen dürfen deshalb vor dem Ja nicht als mergebarer PR offen
+liegen. Branch ohne PR oder geschlossenen PR verwenden. `session_boot.py --report` nennt
+den Lauf als `umbruch.mode` (`interactive`, bei `--automation` oder
+`TM_AUTOMATION=1` `automation`, unklare Werte zählen als `automation`). Das ist reine
+Auskunft: Der Report sperrt nichts und veröffentlicht nichts.
+
+### (c9) Agenda- und Kalender-Brücke (optional)
+
+Einmal beim Boot (bzw. im Rahmen von `session_boot.py --report` und
+`boot_menu.py --offer`) den Planungsstatus prüfen:
+
+```
+python bin/ticket_master.py --planning-status --json
+```
+
+Die Brücke (`lib/planning_bridges.py`) bindet die optionalen Skills
+`agenda-setting` (`agent-agenda.v1`) und `kalender` (lokales SQLite `events`
+sowie das `ocean`-Kalender-Backend `assistant_calendar`) eng und ohne zweiten
+Datenspeicher an:
+
+- Ist `agenda_bridge` aktiviert und installiert (`status == "ready"`), den
+  aktuellen Stand von `agenda-setting` mitladen (`agenda_active`, Gewichte,
+  Zeiträume, Frist) und offene Tickets bei `sort_on_start` oder auf Anfrage
+  agendagerecht sortieren:
+  `python bin/ticket_master.py --sort-by-agenda --json`
+  Ein optionales Header-Feld `AGENDA: A1, A12` im Ticket hat beim Matching
+  Vorrang vor der domänen- und stichwortbasierten Zuordnung (`PROJEKTORDNER`,
+  Kategorie, Umlaut-/Komposita-Stämme, Korpus-IDF ohne Pfad-/Meta-Rauschen).
+  Eine deaktivierte oder abgelaufene Agenda wird nicht aktiv gewichtet
+  (`agenda_active: false`).
+- Ist `calendar_bridge` aktiviert und ein Backend bereit (`kalender` oder
+  `ocean`), zusätzlich die agendagerechte, kollisionsfreie Tages-/Kalender-
+  Aufteilung anbieten — immer zuerst als schreibfreie Vorschau (Dry-Run):
+  `python bin/ticket_master.py --plan-calendar [--days N] [--backend auto|kalender|ocean] [--ticket-calendar tickets] [--mirror-to-user] --json`
+  Erst nach ausdrücklicher Bestätigung des Users mit `--apply` idempotent in
+  den Kalender übernehmen (`--plan-calendar --apply`): Im `kalender`-v0.2-Store
+  landen geplante Ticket-Slots standardmäßig im Ziel-Silo `tickets`
+  (`ticket_calendar_id`) und lassen sich optional per `--mirror-to-user`
+  verknüpft (`link_mode="mirror"`) in den Hauptkalender `user` spiegeln,
+  während druckfertige Kalenderblätter und Berichte (`html`/`pdf`/`md`/`txt`/`ics`)
+  direkt über den `kalender`-Skill erzeugt werden können. Sind Bridges
+  `disabled` oder `absent`, einmal kurz vermerken und normal fortfahren (kein
+  Fehler).
 
 ### (d) Auf POSITION 0 gehen
 
@@ -1048,6 +1108,8 @@ Von diesem Prompt genutzte Schlüsselfelder:
 | `advisor` | Optionale Advisor-Modell-Konfiguration |
 | `router_command` | Optional (Phase 3): externer Multi-Modell-Router, primär vor der Score-Fallback-Formel |
 | `task_db_command` | Optional (Phase 3): „später"-Senke für `woche`/`backlog`-Tickets |
+| `agenda_bridge` | Optional: Anbindung an `agenda-setting` (`enabled`, `auto_detect`, `skill_path`, `profile_path`, `state_root`, `sort_on_start`) |
+| `calendar_bridge` | Optional: Anbindung an `kalender` / `ocean` (`enabled`, `backend`, `kalender_store`, `ocean_db_path`, Arbeitszeiten, Slot-Dauer, Tageslimit) |
 
 Zusätzlich (beide optional, siehe (c2)): `config/domains.json` (Domänen→
 Endpunkt-Map, generiert von `lib/domains_generator.py`) und

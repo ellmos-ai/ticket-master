@@ -741,18 +741,74 @@ def _require_verified_queue(path: Path | str) -> None:
 
 
 def _atomic_rewrite(path: Path, text: str) -> None:
+    _atomic_write_bytes(path, text.encode("utf-8"))
+
+
+def _atomic_write_bytes(path: Path, data: bytes) -> None:
     _require_verified_queue(path)
     fd, raw_tmp = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=path.parent)
     tmp = Path(raw_tmp)
     try:
-        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
-            handle.write(text)
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(data)
             handle.flush()
             os.fsync(handle.fileno())
         os.replace(tmp, path)
     finally:
         if tmp.exists():
             tmp.unlink()
+
+
+def _rewrite_then_move(path: Path, text: str, dest_dir: Path | str, new_name: str) -> Path:
+    """Rewrite `path` and rename/move it as ONE step: both happen or neither does.
+
+    Writing the new fields first and renaming afterwards left name and content
+    disagreeing whenever the rename was refused (duplicate ID, target name taken;
+    T-20261129-362471682). So: (1) dry-run the move, which runs every gate a refusal
+    can come from, BEFORE a byte is written; (2) if the real move still fails (a race
+    after the preflight), take back OUR write, and only ours: the original bytes go back
+    only while the source still holds exactly what we wrote (a foreign writer's change,
+    the very reason move_ticket aborts with "source changed during move", is never
+    overwritten) and the planned target does not already carry it (a failed source.unlink()
+    after a completed copy must not turn the source back into a conflicting claim).
+
+    INVARIANT (T-20261129-829897821): move_ticket pulls a drifted STATUS forward when the
+    folder changes, so the target may hold bytes other than `text`. The guard above compares
+    the target with `text`, so it only recognises "our" completed copy when move_ticket does
+    NOT transform. Callers must therefore pass text whose STATUS already names the
+    destination (complete_contract writes `STATUS: SOLVED` before moving to SOLVED) or stay
+    in their folder (release/claim); then the transform is a no-op. A caller that breaks this
+    and then suffers a failed unlink would get the original bytes restored into the source
+    next to a completed target. Chosen over comparing against the transformed bytes because
+    that would need move_ticket's rewrite result here (a second copy of its logic); the
+    invariant is cheap to keep and covered by test_rewrite_then_move_keeps_status_invariant.
+
+    FAIL CLOSED (T-20261129-715321264): the invariant is enforced, not trusted. The same
+    `_pull_status_forward` that move_ticket applies is run on `text` first; if it would still
+    change anything, RoutingContractError is raised before a byte is written or moved.
+    """
+    try:
+        from .ticket_mover import _lifecycle_dest_cluster, _pull_status_forward, move_ticket
+    except ImportError:
+        from ticket_mover import _lifecycle_dest_cluster, _pull_status_forward, move_ticket
+
+    planned = move_ticket(path, dest_dir, new_name=new_name, dry_run=True)
+    original = path.read_bytes()
+    written = text.encode("utf-8")
+    pull_cluster = _lifecycle_dest_cluster(path, planned.parent)
+    if (pull_cluster is not None and planned.parent.resolve() != path.parent.resolve()
+            and _pull_status_forward(written, pull_cluster)[0] != written):
+        raise RoutingContractError(
+            f"refusing to move {path.name} to {planned.parent.name}: its STATUS does not "
+            f"name the destination cluster {pull_cluster!r}; nothing was written or moved")
+    _atomic_write_bytes(path, written)
+    try:
+        return move_ticket(path, dest_dir, new_name=new_name)
+    except BaseException:
+        if (path.is_file() and path.read_bytes() == written
+                and not (planned.is_file() and planned.read_bytes() == written)):
+            _atomic_write_bytes(path, original)
+        raise
 
 
 def content_hash(text: str) -> str:
@@ -920,6 +976,11 @@ def claim_contract(path: Path | str, *, host: str, actor: str, runner: str | Non
             if final_name != active_claim_name:
                 preview = move_ticket(path, path.parent, new_name=final_name, dry_run=True)
         return preview
+    if expired:
+        # The second rename (dropping the expired .via) must not be refused AFTER the claim is written.
+        final_name = _render_name(view.name.stem, view.name.target, None, host)
+        if final_name != active_claim_name:  # no .via to drop: there is no second rename
+            move_ticket(path, path.parent, dry_run=True, new_name=final_name)
     claimed = move_ticket(path, path.parent, new_name=active_claim_name)
     view = load_contract(claimed)
 
@@ -958,18 +1019,18 @@ def claim_contract(path: Path | str, *, host: str, actor: str, runner: str | Non
     _atomic_rewrite(claimed, update_fields(view.text, updates, log=log))
     if expired:
         final_name = _render_name(view.name.stem, view.name.target, None, host)
-        claimed = move_ticket(claimed, claimed.parent, new_name=final_name)
+        if final_name != claimed.name:  # an already via-less name needs no second rename
+            claimed = move_ticket(claimed, claimed.parent, new_name=final_name)
     return claimed
 
 
 def release_contract(path: Path | str, *, host: str,
                      now: datetime | str | None = None) -> Path:
-    """Release only the temporary claim; persistent target/via axes survive."""
-    try:
-        from .ticket_mover import move_ticket
-    except ImportError:
-        from ticket_mover import move_ticket
+    """Release only the temporary claim; persistent target/via axes survive.
 
+    Atomic: if the unclaimed name cannot be taken (duplicate ID, name occupied) nothing
+    is written and the error propagates, so a retry sees the ticket exactly as it was.
+    """
     path = Path(path)
     view = load_contract(path)
     if view.name.claim != host or view.fields.get("CLAIMED_BY_HOST") != host:
@@ -982,14 +1043,13 @@ def release_contract(path: Path | str, *, host: str,
         "CLAIMED_BY_HOST": "", "CLAIMED_BY_ACTOR": "", "CLAIMED_AT": "",
         "CLAIM_LEASE_UNTIL": "", "SYSTEM_LEDGER": rows,
     }
-    _atomic_rewrite(path, update_fields(
-        view.text, updates, log=f"{utc_text(now)}  Claim released by {host}."
-    ))
-    refreshed = load_contract(path)
-    return move_ticket(path, path.parent, new_name=_render_name(
-        refreshed.name.stem, refreshed.name.target,
-        refreshed.fields.get("MODEL_SELECTOR") or None, None
-    ))
+    return _rewrite_then_move(
+        path,
+        update_fields(view.text, updates, log=f"{utc_text(now)}  Claim released by {host}."),
+        path.parent,
+        _render_name(view.name.stem, view.name.target,
+                     view.fields.get("MODEL_SELECTOR") or None, None),
+    )
 
 
 def recover_expired_claim(path: Path | str, *, now: datetime | str | None = None) -> Path:
@@ -1130,11 +1190,6 @@ def record_receipt(path: Path | str, *, host: str, receipt: Mapping[str, Any],
 def complete_contract(path: Path | str, *, host: str, solved_dir: Path | str,
                       now: datetime | str | None = None) -> Path:
     """Move to SOLVED only under the last claim and with every receipt done."""
-    try:
-        from .ticket_mover import move_ticket
-    except ImportError:
-        from ticket_mover import move_ticket
-
     path = Path(path)
     view = load_contract(path)
     _require_live_claim(
@@ -1147,11 +1202,9 @@ def complete_contract(path: Path | str, *, host: str, solved_dir: Path | str,
         "CLAIMED_BY_HOST": "", "CLAIMED_BY_ACTOR": "", "CLAIMED_AT": "",
         "CLAIM_LEASE_UNTIL": "",
     }, log=f"{utc_text(now)}  Contract completed by final target {host}.")
-    _atomic_rewrite(path, text)
-    refreshed = load_contract(path)
-    target_name = _render_name(refreshed.name.stem, refreshed.name.target,
-                               refreshed.fields.get("MODEL_SELECTOR") or None, None)
-    return move_ticket(path, solved_dir, new_name=target_name)
+    target_name = _render_name(view.name.stem, view.name.target,
+                               view.fields.get("MODEL_SELECTOR") or None, None)
+    return _rewrite_then_move(path, text, solved_dir, target_name)
 
 
 def refresh_resolution(path: Path | str, *, resolver: Callable[..., Any] | None = None,

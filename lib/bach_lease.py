@@ -112,11 +112,12 @@ class LeaseError(RuntimeError):
 
 
 class LeaseConflictError(LeaseError):
-    """409: another worker holds the lease for this ticket."""
+    """409: the lead refused the lease (held by another worker or not claimable)."""
 
-    def __init__(self, message: str, *, holder: str = "") -> None:
+    def __init__(self, message: str, *, holder: str = "", reason: str = "") -> None:
         super().__init__(message)
         self.holder = holder
+        self.reason = reason
 
 
 class LeaseUnavailableError(LeaseError):
@@ -345,7 +346,13 @@ def _urllib_transport(method: str, url: str, headers: dict, body: bytes | None,
         with urllib.request.urlopen(req, timeout=timeout) as resp:  # noqa: S310 - scheme checked
             return resp.status, _json_or_empty(resp.read())
     except urllib.error.HTTPError as exc:
-        return exc.code, _json_or_empty(exc.read())
+        # The status line arrived; a reset while reading the error body must not hide it
+        # (a 401 stays a 401 for the callers, who treat it as "lead refused", not "outage").
+        try:
+            raw = exc.read()
+        except (OSError, TimeoutError):
+            raw = b""
+        return exc.code, _json_or_empty(raw)
     except (urllib.error.URLError, OSError, TimeoutError) as exc:
         raise LeaseUnavailableError(f"lead not reachable ({type(exc).__name__})") from exc
 
@@ -409,14 +416,95 @@ def _valid_task_id(value: object) -> int | None:
     return None
 
 
+_NON_HOLDER_CONFLICT_REASONS = frozenset({
+    "not_claimable", "unresolved_tool_trace", "tool_trace_unavailable", "creator_priority",
+})
+_REACQUIRE_NEXT_STEPS = {
+    "unresolved_tool_trace": "inspect the task tool trace on the lead before manual reclaim",
+    "tool_trace_unavailable": "check lead tool-trace availability before manual reclaim",
+    "not_claimable": "inspect the lead task status and reopen manually if needed",
+    "creator_priority": "wait for the creator priority window or coordinate with the creator",
+}
+
+
 def _holder_text(body: dict) -> str:
-    """Human-readable holder from a 409 body (never lease_id or fence)."""
+    """Human-readable holder/reason from a 409 body (never lease_id or fence)."""
     holder = body.get("holder") or body.get("held_by") or body.get("worker_id")
     parts = [str(holder)] if holder else []
-    for key in ("host", "expires_at", "detail", "error"):
+    for key in ("reason", "status", "host", "expires_at", "detail", "error"):
         if body.get(key) and str(body[key]) not in parts:
             parts.append(f"{key}={body[key]}")
     return ", ".join(parts) or "unknown holder"
+
+
+def _lease_conflict_error(ticket_id: str, body: dict, *, context: str = "lease") -> LeaseConflictError:
+    """Build a LeaseConflictError distinguishing non-holder refusals from foreign-holder conflicts."""
+    payload = body if isinstance(body, dict) else {}
+    raw_holder = payload.get("holder") or payload.get("held_by") or payload.get("worker_id")
+    holder_str = str(raw_holder).strip() if raw_holder else ""
+    raw_reason = payload.get("reason")
+    reason = raw_reason.strip() if isinstance(raw_reason, str) and raw_reason.strip() else ""
+
+    if reason in _NON_HOLDER_CONFLICT_REASONS or (not holder_str and reason):
+        parts = [reason]
+        if payload.get("status") and str(payload["status"]) != reason:
+            parts.append(f"status={payload['status']}")
+        if holder_str:
+            parts.append(f"holder={holder_str}")
+        for key in ("host", "expires_at", "detail", "error"):
+            val = payload.get(key)
+            if val and str(val) not in parts:
+                parts.append(f"{key}={val}")
+        detail = ", ".join(parts)
+        if context == "task_create":
+            msg = f"{ticket_id}: task create refused by the lead: {detail}"
+        else:
+            msg = f"{ticket_id}: lease refused by the lead ({detail})"
+        return LeaseConflictError(msg, holder=holder_str, reason=reason)
+
+    holder_detail = _holder_text(payload)
+    holder_name = holder_str or holder_detail
+    if context == "task_create":
+        msg = f"{ticket_id}: task create refused by the lead: {holder_detail}"
+    else:
+        msg = f"{ticket_id} is leased by another worker: {holder_detail}"
+    return LeaseConflictError(msg, holder=holder_name, reason=reason)
+
+
+def _reacquire_refusal_detail(body: object, cfg: dict | None = None) -> str:
+    """Sanitized reason and next step when re-acquire after 409 expired returns HTTP 409."""
+    payload = body if isinstance(body, dict) else {}
+    raw_reason = payload.get("reason")
+    reason = (
+        _safe_fallback_reason(ValueError(raw_reason), cfg)
+        if isinstance(raw_reason, str) and raw_reason.strip()
+        else ""
+    )
+    raw_holder = payload.get("holder") or payload.get("held_by") or payload.get("worker_id")
+    holder = _safe_fallback_reason(ValueError(str(raw_holder)), cfg) if raw_holder else ""
+    raw_status = payload.get("status")
+    task_status = (
+        _safe_fallback_reason(ValueError(str(raw_status)), cfg)
+        if isinstance(raw_status, str) and raw_status.strip()
+        else ""
+    )
+
+    parts: list[str] = []
+    if reason:
+        parts.append(reason)
+    if task_status and task_status != reason:
+        parts.append(f"status={task_status}")
+    if holder:
+        parts.append(f"holder={holder}")
+    summary = ", ".join(parts) or "conflict"
+
+    if reason in _REACQUIRE_NEXT_STEPS:
+        next_step = _REACQUIRE_NEXT_STEPS[reason]
+    elif holder:
+        next_step = "verify current holder on the lead before manual reclaim"
+    else:
+        next_step = "inspect the task state on the lead before manual reclaim"
+    return f"re-acquire refused: {summary}; next step: {next_step}"
 
 
 _RELEASE_REASONS = frozenset({
@@ -466,6 +554,7 @@ class BachLeaseClient:
         if not re.match(r"^https?://", lead):
             raise LeaseUnavailableError("bach_lease.lead_url is missing or not an http(s) URL")
         self.lead = lead
+        self.last_release_detail: str | None = None
         warning = _plaintext_lead_warning(lead)
         if warning:
             print(warning, file=sys.stderr)
@@ -495,16 +584,13 @@ class BachLeaseClient:
             "assigned_to": self.cfg.get("assigned_to") or "TICKET-MASTER",
             "created_by": self.worker_id,
             "category": self.cfg.get("category") or "tickets",
+            # A lease marker is not work: without a repository binding the lead's generic
+            # workers refuse it (repository_unverified) instead of running the title (T-20261129-475993187).
+            "bind_repository": False,
         })
         if status == 409:
             # A conflict on the task itself is an answer, not an outage: never let fail_open skip it.
-            holder_detail = _holder_text(body)
-            holder_name = str(
-                body.get("holder") or body.get("held_by") or body.get("worker_id") or holder_detail
-            )
-            raise LeaseConflictError(
-                f"{ticket_id}: task create refused by the lead: {holder_detail}", holder=holder_name
-            )
+            raise _lease_conflict_error(ticket_id, body, context="task_create")
         task = body.get("task") if isinstance(body.get("task"), dict) else {}
         task_id = _valid_task_id(body.get("id") or task.get("id"))
         if not 200 <= status < 300 or task_id is None:
@@ -517,13 +603,7 @@ class BachLeaseClient:
             "request_id": str(uuid.uuid4()),
         })
         if status == 409:
-            holder_detail = _holder_text(body)
-            holder_name = str(
-                body.get("holder") or body.get("held_by") or body.get("worker_id") or holder_detail
-            )
-            raise LeaseConflictError(
-                f"{ticket_id} is leased by another worker: {holder_detail}", holder=holder_name
-            )
+            raise _lease_conflict_error(ticket_id, body, context="lease")
         if not 200 <= status < 300 or not body.get("lease_id"):
             raise LeaseUnavailableError(f"lease request failed (HTTP {status})")
         entry = {"task_id": task_id, "lease_id": body["lease_id"], "fence": body.get("fence"),
@@ -554,6 +634,7 @@ class BachLeaseClient:
 
     def release(self, ticket_id: str, outcome: str, result_ref: str = "", *,
                 reason_code: str | None = None, reason_detail: str | None = None) -> bool:
+        self.last_release_detail = None
         note = _release_note(reason_code, reason_detail)
         if type(outcome) is not str or outcome not in _RELEASE_STATUSES:
             raise LeaseUnavailableError("unsupported lease release outcome")
@@ -561,24 +642,112 @@ class BachLeaseClient:
         entry = state.get(ticket_id)
         if not entry:
             return False
-        if _valid_task_id(entry.get("task_id")) is None:
+        task_id = _valid_task_id(entry.get("task_id"))
+        if task_id is None:
             _update_cache_entry(self.cfg, ticket_id, entry, None)  # never use a corrupt task id in a URL
             raise LeaseUnavailableError("lease cache entry has an unusable task id; dropped")
-        status, body = self._call("POST", f"/api/tasks/{entry['task_id']}/lease/release", {
+        status, body = self._call("POST", f"/api/tasks/{task_id}/lease/release", {
             "lease_id": entry["lease_id"], "fence": entry["fence"],
             "outcome": outcome, "result_ref": result_ref, "note": note,
         })
         if type(status) is not int:
             raise LeaseUnavailableError("lease release response is invalid")
-        correlated = _native_response_matches(body, _valid_task_id(entry["task_id"]))
+        correlated = _native_response_matches(body, task_id)
         released = (200 <= status < 300 and correlated and body.get("released") is True
                     and type(body.get("fence")) is int and body["fence"] == entry["fence"]
                     and body.get("outcome") == outcome and body.get("status") == _RELEASE_STATUSES[outcome])
+        if released:
+            _update_cache_entry(self.cfg, ticket_id, entry, None)
+            return True
         invalidated = (status == 409 and correlated and body.get("granted") is False
                        and type(body.get("reason")) is str and body["reason"] in _INVALID_LEASE_REASONS)
-        if released or invalidated:
+        if invalidated:
+            if body["reason"] == "expired":
+                # Do not disturb a newer capability written concurrently during the release call.
+                if not _same_capability(load_state(self.cfg).get(ticket_id), entry):
+                    return False
+                reacquire_worker = (
+                    entry["worker_id"]
+                    if isinstance(entry.get("worker_id"), str) and entry["worker_id"]
+                    else self.worker_id
+                )
+                suffix = reacquire_worker.split("@", 1)[1].strip() if "@" in reacquire_worker else ""
+                reacquire_host = _normalize_host(suffix) if suffix else self.host
+                acq_status, acq_body = self._call("POST", f"/api/tasks/{task_id}/lease", {
+                    "worker_id": reacquire_worker,
+                    "host": reacquire_host,
+                    "ttl_profile": self.cfg.get("ttl_profile") or "M",
+                    "intent": ticket_id,
+                    "request_id": str(uuid.uuid4()),
+                })
+                if type(acq_status) is not int:
+                    raise LeaseUnavailableError("lease re-acquire response is invalid")
+                if 200 <= acq_status < 300 and isinstance(acq_body, dict) and acq_body.get("lease_id"):
+                    new_entry = {
+                        "task_id": task_id,
+                        "lease_id": acq_body["lease_id"],
+                        "fence": acq_body.get("fence"),
+                        "worker_id": reacquire_worker,
+                        "acquired": int(time.time()),
+                    }
+                    try:
+                        rel2_status, rel2_body = self._call(
+                            "POST", f"/api/tasks/{task_id}/lease/release", {
+                                "lease_id": new_entry["lease_id"],
+                                "fence": new_entry["fence"],
+                                "outcome": outcome,
+                                "result_ref": result_ref,
+                                "note": note,
+                            },
+                        )
+                    except LeaseUnavailableError:
+                        _update_cache_entry(self.cfg, ticket_id, entry, new_entry)
+                        raise
+                    if type(rel2_status) is not int:
+                        _update_cache_entry(self.cfg, ticket_id, entry, new_entry)
+                        raise LeaseUnavailableError("lease release response is invalid")
+                    rel2_correlated = _native_response_matches(rel2_body, task_id)
+                    rel2_released = (
+                        200 <= rel2_status < 300
+                        and rel2_correlated
+                        and rel2_body.get("released") is True
+                        and type(rel2_body.get("fence")) is int
+                        and rel2_body["fence"] == new_entry["fence"]
+                        and rel2_body.get("outcome") == outcome
+                        and rel2_body.get("status") == _RELEASE_STATUSES[outcome]
+                    )
+                    if rel2_released:
+                        _update_cache_entry(self.cfg, ticket_id, entry, None)
+                        return True
+                    rel2_invalidated = (
+                        rel2_status == 409
+                        and rel2_correlated
+                        and rel2_body.get("granted") is False
+                        and type(rel2_body.get("reason")) is str
+                        and rel2_body["reason"] in _INVALID_LEASE_REASONS
+                    )
+                    if rel2_invalidated:
+                        _update_cache_entry(self.cfg, ticket_id, entry, None)
+                        return False
+                    _update_cache_entry(self.cfg, ticket_id, entry, new_entry)
+                    rel2_reason = rel2_body.get("reason") if isinstance(rel2_body, dict) else None
+                    rel2_safe = (
+                        rel2_reason
+                        if type(rel2_reason) is str and rel2_reason in _SAFE_RELEASE_DENIALS
+                        else "reason_unavailable"
+                    )
+                    raise LeaseUnavailableError(
+                        f"lease release not confirmed (HTTP {rel2_status}; {rel2_safe}); capability retained"
+                    )
+                if acq_status == 409:
+                    self.last_release_detail = _reacquire_refusal_detail(acq_body, self.cfg)
+                    _update_cache_entry(self.cfg, ticket_id, entry, None)
+                    return False
+                raise LeaseUnavailableError(
+                    f"lease expired; re-acquire failed (HTTP {acq_status}); capability retained"
+                )
             _update_cache_entry(self.cfg, ticket_id, entry, None)
-            return released
+            return False
         reason = body.get("reason") if isinstance(body, dict) else None
         safe_reason = reason if type(reason) is str and reason in _SAFE_RELEASE_DENIALS else "reason_unavailable"
         raise LeaseUnavailableError(f"lease release not confirmed (HTTP {status}; {safe_reason}); capability retained")
@@ -697,10 +866,16 @@ def release_lease(ticket_name: str, outcome: str, *, result_ref: str = "",
         if is_pending_lease_entry(entry):
             _update_cache_entry(cfg, ticket_id, entry, None)
             return None
-        released = _client(cfg, client, None).release(
+        lease_client = _client(cfg, client, None)
+        released = lease_client.release(
             ticket_id, outcome, result_ref, reason_code=reason_code, reason_detail=reason_detail)
         if not released:
-            return f"WARNING: lease for {ticket_id} is no longer valid; requested release outcome was not applied"
+            detail = getattr(lease_client, "last_release_detail", None)
+            suffix = f" ({detail})" if detail else ""
+            return (
+                f"WARNING: lease for {ticket_id} is no longer valid; "
+                f"requested release outcome was not applied{suffix}"
+            )
     except LeaseError as exc:
         return f"WARNING: lease for {ticket_id} not released ({exc}); it expires on its TTL"
     return None

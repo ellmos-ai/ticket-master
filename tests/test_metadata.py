@@ -194,6 +194,20 @@ def _assert_host_conflict_patterns(content: str, minimum: int = 3) -> None:
         assert f"*-{host}*" in body, f"wildcard variant for host pattern '{host}' missing"
 
 
+def test_gitignore_host_suffix_patterns_form_exact_pairs():
+    """Keep host suffix checks independent of a particular machine name."""
+    content = (REPO_ROOT / ".gitignore").read_text(encoding="utf-8")
+    patterns = set(content.splitlines())
+    extension_patterns = {
+        pattern for pattern in patterns if re.fullmatch(r"\*-[A-Za-z][A-Za-z0-9 -]*\.\*", pattern)
+    }
+
+    assert len(extension_patterns) >= 3, "Expected at least three host suffixes"
+    assert all(pattern.removesuffix(".*") + "*" in patterns for pattern in extension_patterns), (
+        "Each host suffix with a dotted pattern must also have an exact wildcard pattern"
+    )
+
+
 def test_security_policy_bilingual_sla_and_version():
     """Verify SECURITY.md contains bilingual German policy, 48h/5d SLA, and version 1.12.x support."""
     sec_path = REPO_ROOT / "SECURITY.md"

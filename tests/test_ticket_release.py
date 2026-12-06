@@ -629,5 +629,88 @@ class TestReleaseOnReactivation(unittest.TestCase):
                              "fremder")
 
 
+class TestReleaseClaimDelegationReset(unittest.TestCase):
+    """B3 (T-20261129-747216694): release_claim() must not leave a released ticket
+    appearing actively delegated for another 6h due to refreshed mtime."""
+
+    def test_release_claim_clears_active_delegation_and_standalone_marker(self):
+        import os
+
+        with QueueTemporaryDirectory() as tmp:
+            base = Path(tmp)
+            q = base / "QUEUED"
+            q.mkdir()
+            ticket = q / "T-20261129-01.HOST-A.txt"
+            dated_line = "2026-11-22  DELEGIERT_AN: history-worker@HOST-A"
+            quoted_line = "    DELEGIERT_AN: quoted-worker@HOST-A"
+            ticket.write_text(
+                "STATUS:        QUEUED\n"
+                "VERLAUF / LOG\n"
+                f"{dated_line}\n"
+                f"{quoted_line}\n"
+                "==============================================================\n"
+                "DELEGIERT_AN: stale-worker@HOST-A\n",
+                encoding="utf-8",
+            )
+            old = ticket.stat().st_mtime - 7 * 3600
+            os.utime(ticket, (old, old))
+
+            freed_list, refused, held = ticket_mover.release_claims(
+                base, host="HOST-A", include_queued=True, report_refused=True,
+            )
+            self.assertEqual([p.name for p in freed_list], ["T-20261129-01.txt"])
+            self.assertEqual(refused, [])
+            self.assertEqual(held, [])
+
+            freed = freed_list[0]
+            self.assertFalse(ticket_mover.is_actively_delegated(freed))
+            text = freed.read_text(encoding="utf-8")
+            self.assertNotIn("DELEGIERT_AN: stale-worker@HOST-A", text)
+            self.assertIn(dated_line, text)
+            self.assertIn(quoted_line, text)
+
+    def test_release_claim_standalone_marker_does_not_revive_on_reclaim(self):
+        import os
+
+        with QueueTemporaryDirectory() as tmp:
+            base = Path(tmp)
+            q = base / "QUEUED"
+            q.mkdir()
+            ticket = q / "T-20261129-02.HOST-A.txt"
+            ticket.write_text("STATUS:        QUEUED\n", encoding="utf-8")
+            ticket_mover.mark_delegated(ticket, "old-worker@HOST-A")
+            old = ticket.stat().st_mtime - 7 * 3600
+            os.utime(ticket, (old, old))
+
+            freed = ticket_mover.release_claim(ticket)
+            self.assertEqual(freed.name, "T-20261129-02.txt")
+            self.assertFalse(ticket_mover.is_actively_delegated(freed))
+
+            # Even if a later session re-claims the file (refreshing mtime),
+            # the stale standalone DELEGIERT_AN marker is already gone.
+            reclaimed = ticket_mover.move_ticket(
+                freed, q, new_name="T-20261129-02.HOST-A.txt",
+            )
+            self.assertFalse(ticket_mover.is_actively_delegated(reclaimed))
+
+    def test_unclaimed_ticket_with_dated_verlauf_marker_is_not_actively_delegated(self):
+        import os
+
+        with QueueTemporaryDirectory() as tmp:
+            base = Path(tmp)
+            q = base / "QUEUED"
+            q.mkdir()
+            ticket = q / "T-20261129-03.HOST-A.txt"
+            dated_line = "2026-11-22  DELEGIERT_AN: history-worker@HOST-A"
+            ticket.write_text(f"VERLAUF / LOG\n{dated_line}\n", encoding="utf-8")
+            old = ticket.stat().st_mtime - 7 * 3600
+            os.utime(ticket, (old, old))
+
+            freed = ticket_mover.release_claim(ticket)
+            self.assertEqual(freed.name, "T-20261129-03.txt")
+            self.assertIn(dated_line, freed.read_text(encoding="utf-8"))
+            self.assertFalse(ticket_mover.is_actively_delegated(freed))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -2,6 +2,8 @@
   "schema": "ellmos.module.v2",
   "id": "ticket-master",
   "display_name": "ticket-master",
+  "description": "File-based ticket management for agents and people: captures inputs and bugs immediately, triages them and shows session results in a standalone window. Needs neither BACH nor a server.",
+  "description_i18n": {"de": "Dateibasierte Ticketverwaltung für Agenten und Menschen: erfasst Eingaben und Fehler sofort, verteilt sie und zeigt Sitzungsergebnisse in einem eigenständigen Fenster. Braucht weder BACH noch einen Server.", "en": "File-based ticket management for agents and people: captures inputs and bugs immediately, triages them and shows session results in a standalone window. Needs neither BACH nor a server."},
   "category": "control",
   "kind": "workflow",
   "status": "active",

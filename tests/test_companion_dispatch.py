@@ -16,17 +16,43 @@ import pytest
 from filelock import FileLock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
+import auditor_bridge  # noqa: E402
 import companion_dispatch as dispatch  # noqa: E402
 import session_boot  # noqa: E402
 
 
-def _fixture(tmp_path, monkeypatch, *, compatibility="active", model="gpt-6-luna"):
+def _write_matrix(tmp_path, *, schema="1.2.0", worker="gpt-6-luna", high="gpt-6.1-sol", deprecated=()):
+    """A minimal canonical role matrix (shape of models.local.json 1.2.0)."""
+    levels = {"gpt-6-luna": ["medium", "high", "max"], "gpt-6.1-sol": ["low", "medium", "high", "xhigh", "max"]}
+
+    def row(model_id, roles):
+        return {"id": model_id, "provider": "openai-codex", "roles": roles,
+                "deprecated": model_id in deprecated, "effort_levels": levels.get(model_id, [])}
+
+    def tier(model_id, effort=None):
+        listed = {"model_id": model_id, **({"reasoning_effort": effort} if effort else {})}
+        return {"providers": {"openai-codex": listed}}
+    path = tmp_path / "models.local.json"
+    path.write_text(json.dumps({
+        "schema_version": schema,
+        "models": [row("gpt-6-luna", ["worker", "light_worker"]), row("gpt-6.1-sol", ["thinker", "worker"]),
+                   row("gpt-6-astra", ["escalation"]), row("gpt-unlisted-in-tiers", ["worker"])],
+        "automation_role_routing": {"tiers": {
+            "thinker_reviewer": tier(high), "thinker_medium": tier(high),
+            "worker": tier(worker, "high"), "light_worker": tier(worker, "medium")}},
+    }), encoding="utf-8")
+    return path
+
+
+def _fixture(tmp_path, monkeypatch, *, compatibility="active", model="gpt-6-luna", companion=None):
+    monkeypatch.setenv(dispatch.MODEL_MATRIX_ENV, str(_write_matrix(tmp_path)))
+    monkeypatch.setattr(auditor_bridge, "DEFAULT_THRESHOLDS_CONFIG_PATH", tmp_path / "token_budget_config.json")
     monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
     monkeypatch.setattr(session_boot, "_capacity_root", lambda: tmp_path)
     profile = tmp_path / "profile.json"
     profile.write_text(json.dumps({"schema": "ticket-master.session-profile.v1",
                                    "runtime_compatibility": compatibility,
-                                   "settings": {"companion": {"enabled": True, "max_luna": 1}}}),
+                                   "settings": {"companion": {"enabled": True, "max_luna": 1, **(companion or {})}}}),
                        encoding="utf-8")
     monkeypatch.setenv("TM_SESSION_PROFILE", str(profile))
     config = {"session_profile_path": str(profile),
@@ -145,7 +171,7 @@ def test_bound_dispatch_uses_taskplan_role_prompt_config_and_existing_ack(tmp_pa
     assert kwargs["provider"] == "codex" and kwargs["model"] == "gpt-6-luna"
     assert kwargs["prompt_file"] == tmp_path / "TASKWRITER.txt"
     assert "T-20261025-123456789" in kwargs["request"]
-    assert kwargs["headless"] is True and kwargs["permission_mode"] == "restricted"
+    assert kwargs["headless"] is True and kwargs["permission_mode"] == "workspace-write"
     assert kwargs["extra_metadata"] == {
         "ticket_master_session_id": "test-session",
         "ticket_master_claim_id": claim["claim_id"],

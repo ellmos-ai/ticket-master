@@ -23,10 +23,11 @@ from pathlib import Path
 from typing import Any
 
 try:
-    from . import auditor_bridge, config_paths, session_profile, ticket_writer
+    from . import auditor_bridge, config_paths, planning_bridges, session_profile, ticket_writer
 except ImportError:
     import auditor_bridge
     import config_paths
+    import planning_bridges
     import session_profile
     import ticket_writer
 
@@ -37,6 +38,11 @@ SIGNALS = {
     "decision": re.compile(r"\b(decision|entscheidung|freigabe|approval)\b", re.I),
     "deadline": re.compile(r"\b(deadline|frist|fällig|due)\b", re.I),
 }
+# Secret-like values never travel from a log into the boot report.
+SECRET = re.compile(
+    r"(?i)(\b(?:pass(?:word|wd)?|secret|token|api[_-]?key|authorization)\b[\"']?\s*[:=]\s*)"
+    r"(?:bearer\s+)?[\"']?[^\s,;\"']+[\"']?")
+BEARER = re.compile(r"(?i)(\bbearer\s+)[A-Za-z0-9._~+/=-]+")
 SESSION_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{3,127}$")
 LINE_DATE = re.compile(r"^\s*(?:[-*]\s*)?(\d{4}-\d{2}-\d{2})(?:T(\d{2}:\d{2}:\d{2})(Z|[+-]\d{2}:\d{2}))?")
 
@@ -120,6 +126,7 @@ def attention_report(settings: dict[str, Any], *, now: datetime | None = None) -
                 continue
             kind, hit = signal
             snippet = clean if len(clean) <= 500 else clean[max(0, hit.start() - 150):hit.end() + 250]
+            snippet = BEARER.sub(r"\1[REDACTED]", SECRET.sub(r"\1[REDACTED]", snippet))
             key = re.sub(r"\s+", " ", snippet).casefold()
             if key in dedup:
                 continue
@@ -286,15 +293,35 @@ def approval_ticket_plan(case: dict[str, Any], tickets_dir: str | Path) -> dict[
             "reason": "verified approval still lacks a lifecycle ticket"}
 
 
-def report(config: dict[str, Any] | None = None) -> dict[str, Any]:
+UMBRUCH_RULES = {
+    "interactive": "Interactive run (repos whose live state comes from their own deploy step from main): a user "
+                   "approval tied to publishing a named version authorizes merge and deploy in the same turn, "
+                   "proven live by a readback. Information only: this report blocks nothing and publishes nothing.",
+    "automation": "Automation run (repos whose live state comes from their own deploy step from main): only the slow "
+                  "path and only for already approved changes (PR, second review or bot merge; live with the next "
+                  "regular deploy run); never publish immediately, even with an approval on file. A merge into main "
+                  "is a delayed publication there: a change that still needs approval is kept not as a mergeable PR but as a "
+                  "branch without a PR or a closed PR. Information only: this report blocks nothing and "
+                  "publishes nothing.",
+}
+
+
+def run_mode(automation: bool = False) -> str:
+    """`automation` from --automation or TM_AUTOMATION; an unclear value fails toward the slow path."""
+    if automation:
+        return "automation"
+    return "interactive" if os.environ.get("TM_AUTOMATION", "") in ("", "0") else "automation"
+
+
+def report(config: dict[str, Any] | None = None, *, automation: bool = False) -> dict[str, Any]:
     config = config if config is not None else config_paths.tm_config()
     profile = session_profile.effective_settings(config)
     settings = profile["settings"]
-    audit = {"action": "disabled-by-profile"}
+    # Same source of truth as boot step (c6) `auditor_bridge.py --check`: the session profile decides.
+    audit = {"action": "disabled", "reason": "the session profile does not enable audit "
+             "(audit.enabled with a runtime clearance)", "enabled_source": "session_profile"}
     if settings["audit"]["enabled"]:
-        audit_config = auditor_bridge._build_decide_config(config)
-        audit_config["auditor_bridge"] = {**audit_config["auditor_bridge"], "enabled": True}
-        audit = auditor_bridge.decide(audit_config)
+        audit = auditor_bridge.decide(auditor_bridge._build_decide_config(config))
     return {"profile": profile,
             "approval_routing": {"enabled": settings["approval_routing"]["enabled"],
                                  "all_user_approvals_as_tickets": settings["approval_routing"]["all_user_approvals_as_tickets"],
@@ -307,7 +334,9 @@ def report(config: dict[str, Any] | None = None) -> dict[str, Any]:
                           "max_high": settings["companion"]["max_high"],
                           "dispatch": "agent checks live slots/authority, claims once, dispatches and records acceptance"},
             "umbruch": {"enabled": settings["umbruch"]["enabled"],
-                        "rule": "Concrete version-linked user approval may replace model reviews; publication requires explicit publication-linked approval."}}
+                        "approval": "Concrete version-linked user approval may replace model reviews; publication requires explicit publication-linked approval.",
+                        "mode": run_mode(automation), "rule": UMBRUCH_RULES[run_mode(automation)], "gate": False},
+            "planning_bridges": planning_bridges.planning_status(config)}
 
 
 def _capacity_root() -> Path:
@@ -605,6 +634,8 @@ def _cli() -> int:
     group.add_argument("--ack-companion", metavar="SESSION_ID")
     group.add_argument("--dispatch-companion", metavar="SESSION_ID",
                        help="attempt a claim-bound AgentLauncher SDK child after a fresh admission")
+    group.add_argument("--reconcile-companion", action="store_true",
+                       help="resolve provably dead unregistered start attempts; never starts a companion")
     group.add_argument("--route-evidence", metavar="JSON_FILE",
                        help="classify current approval evidence without changing a ticket")
     group.add_argument("--plan-approval-ticket", metavar="JSON_FILE",
@@ -612,12 +643,14 @@ def _cli() -> int:
     parser.add_argument("--receipt", help="agent-launcher:<claim dispatch_name>, verified against its native registry")
     parser.add_argument("--admission-file", help="private, current controller admission JSON for --dispatch-companion")
     parser.add_argument("--tickets-dir", help="verified canonical queue root for --plan-approval-ticket")
+    parser.add_argument("--automation", action="store_true",
+                        help="--report: mark this as an automation run (also TM_AUTOMATION=1)")
     parser.add_argument("--config")
     args = parser.parse_args()
     config = config_paths.tm_config(args.config)
     try:
         if args.report:
-            result = report(config)
+            result = report(config, automation=args.automation)
         elif args.route_evidence:
             evidence = json.loads(Path(args.route_evidence).read_text(encoding="utf-8-sig"))
             if not isinstance(evidence, dict):
@@ -630,6 +663,12 @@ def _cli() -> int:
             if not isinstance(evidence, dict):
                 raise ValueError("approval evidence must be a JSON object")
             result = approval_ticket_plan(evidence, args.tickets_dir)
+        elif args.reconcile_companion:
+            try:
+                from . import companion_dispatch
+            except ImportError:
+                import companion_dispatch
+            result = companion_dispatch.reconcile_attempts(config=config)
         elif args.claim_companion:
             result = companion_claim(args.claim_companion, config=config)
         elif args.dispatch_companion:

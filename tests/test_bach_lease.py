@@ -7,6 +7,7 @@ from concurrent.futures import ThreadPoolExecutor
 import sys
 import uuid
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 
@@ -122,6 +123,8 @@ def test_claim_takes_lease_then_renames_and_is_idempotent(tmp_path, lead):
     create = [c for c in lead.calls if c[1] == "/api/tasks"][0][2]
     assert create["source"] == f"ticket:{TID}:ticket-master" and create["assigned_to"] == "TICKET-MASTER"
     assert create["created_by"] == "ticket-master@HOST-A" and create["title"].startswith(TID)
+    # T-20261129-475993187: the lease task must stay out of the generic worker pool.
+    assert create["bind_repository"] is False
     cache = json.loads((tmp_path / "state" / "leases.json").read_text(encoding="utf-8"))
     assert set(cache[TID]) >= {"task_id", "lease_id", "fence"}
     again = claim(tmp_path, claimed)  # same host, already claimed: renews instead of a second create
@@ -604,6 +607,104 @@ def test_fail_open_fallback_writes_verlauf_note_and_pending_lease_without_secret
     text2 = claimed2.read_text(encoding="utf-8")
     assert f"{today} | ticket-master@HOST-A | Claim ohne Lease (Fallback Dateibetrieb): no lease token available" in text2
     assert bach_lease.is_pending_lease_entry(_cached(tmp_path)[tid2])
+
+
+
+@pytest.mark.parametrize("already_claimed", [False, True], ids=["new-claim", "own-claim"])
+def test_claim_cli_reports_file_claim_when_fallback_note_replace_fails(
+        tmp_path, lead, monkeypatch, capsys, already_claimed):
+    cfg = dict(bach_lease.load_config(), fail_open=True)
+    monkeypatch.setattr(bach_lease, "load_config", lambda config=None: cfg)
+
+    def unauthorized(method, url, headers, body, timeout):
+        assert (method, url) == ("POST", "http://lead.invalid:1/api/tasks")
+        return 401, {}
+
+    monkeypatch.setattr(bach_lease, "_urllib_transport", unauthorized)
+    make_slot(tmp_path)
+    ticket = make_ticket(tmp_path, name=f"{TID}.HOST-A.txt" if already_claimed else f"{TID}.txt")
+    claimed = ticket.with_name(f"{TID}.HOST-A.txt")
+    before = ticket.read_bytes()
+    note_os = Mock(wraps=ticket_note.os)
+    note_os.replace.side_effect = PermissionError(13, "Access is denied", None, 5)
+    monkeypatch.setattr(ticket_note, "os", note_os)
+
+    command = ["--claim-current-host", str(ticket), "--host", "HOST-A", "--sync-root", str(tmp_path)]
+    try:
+        result = ticket_mover._cli(command)
+    finally:
+        # The file claim and pending marker survive even when the CLI raises.
+        assert list(ticket.parent.iterdir()) == [claimed]
+        assert claimed.read_bytes() == before
+        pending = _cached(tmp_path)[TID]
+        assert bach_lease.is_pending_lease_entry(pending)
+        assert not bach_lease.has_lease_capability(pending)
+
+    output = capsys.readouterr()
+    assert result == 0
+    assert output.out == f"CLAIMED: {claimed}\n"
+    assert "HTTP 401" in output.err
+    assert "Fallback VERLAUF note was not written" in output.err
+    assert "Access is denied" in output.err
+    note_os.replace.assert_called_once()
+
+    # A same-host retry during the same outage keeps the pending entry and claim.
+    command[1] = str(claimed)
+    assert ticket_mover._cli(command) == 0
+    assert capsys.readouterr().out == f"CLAIMED: {claimed}\n"
+    assert list(ticket.parent.iterdir()) == [claimed]
+    assert _cached(tmp_path)[TID] == pending
+    note_os.replace.assert_called_once()
+
+
+
+@pytest.mark.parametrize("readback", ["intact", "file-missing", "file-replaced", "queue-unverified"])
+def test_claim_cli_rechecks_claim_after_fallback_note_queue_refusal(
+        tmp_path, monkeypatch, capsys, readback):
+    monkeypatch.setattr(ticket_mover.socket, "gethostname", lambda: "HOST-A")
+    monkeypatch.setattr(bach_lease, "claim_lease_status", lambda *args, **kwargs: (False, "HTTP 401"))
+    make_slot(tmp_path)
+    ticket = make_ticket(tmp_path)
+    claimed = ticket.with_name(f"{TID}.HOST-A.txt")
+    before = ticket.read_bytes()
+    marker = ticket.parent.parent / ".ticket-master-queue"
+    marker_bytes = marker.read_bytes()
+    verify_queue = ticket_note.require_ticket_in_verified_queue
+
+    def reject_note_queue(path):
+        assert path == claimed and claimed.is_file() and not ticket.exists()
+        marker.unlink()
+        try:
+            return verify_queue(path)
+        finally:
+            if readback != "queue-unverified":
+                marker.write_bytes(marker_bytes)
+            if readback == "file-missing":
+                claimed.unlink()
+            if readback == "file-replaced":
+                # Keep the original file so the replacement cannot reuse its identity.
+                claimed.rename(tmp_path / "displaced-original.txt")
+                claimed.write_bytes(before)
+
+    monkeypatch.setattr(ticket_note, "require_ticket_in_verified_queue", reject_note_queue)
+
+    result = ticket_mover._cli([
+        "--claim-current-host", str(ticket), "--host", "HOST-A", "--sync-root", str(tmp_path),
+    ])
+    output = capsys.readouterr()
+    assert not ticket.exists()
+    if readback == "intact":
+        assert list(ticket.parent.iterdir()) == [claimed]
+        assert claimed.read_bytes() == before
+        assert result == 0, output.out
+        assert output.out == f"CLAIMED: {claimed}\n"
+        assert "Fallback VERLAUF note was not written" in output.err
+    else:
+        assert result == 1
+        assert output.out.startswith("REFUSED: ")
+        assert "Fallback VERLAUF note was not written" not in output.err
+        if readback == "file-replaced":
+            assert claimed.read_bytes() == before
 
 
 def test_fail_open_rollback_clears_pending_lease_when_rename_collides(tmp_path, lead, monkeypatch):
@@ -1167,3 +1268,264 @@ def test_renew_leases_resolves_host_before_any_lease_action(tmp_path, lead, monk
     assert rc_ok == 0, out_ok
     assert f"RELEASED: {tid_solved}" in out_ok
     assert f"RENEWED: {TID} -- renewed" in out_ok
+
+
+class _ResetBody:
+    """A response body whose read() dies like a peer reset (WinError 10054)."""
+
+    def read(self, *_a):
+        raise ConnectionResetError(10054, "reset while reading the body")
+
+    def close(self):
+        pass
+
+
+def test_urllib_transport_keeps_http_status_when_error_body_read_resets(monkeypatch):
+    # T-20261128-853588345: an HTTPError whose body read() is reset used to escape as a raw
+    # traceback. The status line already arrived: 401 must stay a 401 (empty body).
+    import urllib.error
+
+    def reset_on_body(req, timeout=None):
+        raise urllib.error.HTTPError(req.full_url, 401, "Unauthorized", {}, _ResetBody())
+
+    monkeypatch.setattr(bach_lease.urllib.request, "urlopen", reset_on_body)
+    assert bach_lease._urllib_transport("POST", "http://lead.invalid/x", {}, None, 1.0) == (401, {})
+
+
+def test_urllib_transport_success_body_reset_is_lease_unavailable(monkeypatch):
+    class Resp:
+        status = 200
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_a):
+            return False
+
+        read = _ResetBody.read
+
+    monkeypatch.setattr(bach_lease.urllib.request, "urlopen", lambda req, timeout=None: Resp())
+    with pytest.raises(bach_lease.LeaseUnavailableError, match="ConnectionResetError"):
+        bach_lease._urllib_transport("POST", "http://lead.invalid/x", {}, None, 1.0)
+
+
+# --- B1 & B2: expired-lease release recovery & non-holder 409 diagnostics (T-20261129-747216694) ---
+
+
+def test_release_409_expired_reacquires_once_and_releases_with_outcome(tmp_path, lead, monkeypatch):
+    """B1 (a): 409 expired -> single POST /lease with same worker_id -> 200 -> POST /release -> True, cache empty."""
+    claimed = claim(tmp_path, make_ticket(tmp_path))
+    cached_before = _cached(tmp_path)[TID]
+    assert cached_before["task_id"] == 4000
+    assert cached_before["worker_id"] == "ticket-master@HOST-A"
+
+    calls = []
+    responses = [
+        (409, _native_denial("expired", server_now="2026-11-29T06:34:45Z")),
+        (200, {"lease_id": "fresh-lease-2", "fence": 8, "worker_id": "ticket-master@HOST-A"}),
+        (200, {
+            "released": True,
+            "task_id": 4000,
+            "fence": 8,
+            "outcome": "return",
+            "status": "pending",
+            "server_now": "2026-11-29T06:34:46Z",
+        }),
+    ]
+
+    def fake_transport(method, url, headers, body, timeout):
+        path = "/" + url.split("://", 1)[1].split("/", 1)[1]
+        data = json.loads(body) if body else {}
+        calls.append((method, path, data))
+        return responses.pop(0)
+
+    monkeypatch.setattr(bach_lease, "_urllib_transport", fake_transport)
+
+    warning = bach_lease.release_lease(claimed.name, "return", reason_code="ticket_claim_released")
+    assert warning is None
+    assert TID not in _cached(tmp_path)
+    assert responses == []
+    assert [c[1] for c in calls] == [
+        "/api/tasks/4000/lease/release",
+        "/api/tasks/4000/lease",
+        "/api/tasks/4000/lease/release",
+    ]
+    assert calls[0][2]["lease_id"] == cached_before["lease_id"]
+    assert calls[0][2]["fence"] == cached_before["fence"]
+    assert calls[1][2]["worker_id"] == "ticket-master@HOST-A"
+    assert calls[2][2]["lease_id"] == "fresh-lease-2"
+    assert calls[2][2]["fence"] == 8
+    assert calls[2][2]["outcome"] == "return"
+    assert calls[2][2]["note"] == "ticket_claim_released"
+
+    # Direct client.release() also returns True on the same sequence.
+    monkeypatch.setattr(bach_lease, "_urllib_transport", lead)
+    claim(tmp_path, claimed)
+    client_calls = []
+    client_responses = [
+        (409, _native_denial("expired", server_now="2026-11-29T06:35:00Z")),
+        (200, {"lease_id": "fresh-lease-3", "fence": 9, "worker_id": "ticket-master@HOST-A"}),
+        (200, {
+            "released": True,
+            "task_id": 4000,
+            "fence": 9,
+            "outcome": "done",
+            "status": "done",
+            "server_now": "2026-11-29T06:35:01Z",
+        }),
+    ]
+
+    def direct_transport(method, url, headers, body, timeout):
+        path = "/" + url.split("://", 1)[1].split("/", 1)[1]
+        data = json.loads(body) if body else {}
+        client_calls.append((method, path, data))
+        return client_responses.pop(0)
+
+    client = bach_lease.BachLeaseClient(bach_lease.load_config(), transport=direct_transport)
+    assert client.release(TID, "done", "SOLVED/x.txt", reason_code="ticket_moved", reason_detail="SOLVED") is True
+    assert TID not in _cached(tmp_path)
+    assert [c[1] for c in client_calls] == [
+        "/api/tasks/4000/lease/release",
+        "/api/tasks/4000/lease",
+        "/api/tasks/4000/lease/release",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("reacquire_body", "expected_tokens"),
+    [
+        ({"granted": False, "reason": "unresolved_tool_trace"}, ["unresolved_tool_trace", "next step:"]),
+        (
+            {"granted": False, "reason": "not_claimable", "status": "blocked"},
+            ["not_claimable", "status=blocked", "next step:"],
+        ),
+        (
+            {"granted": False, "reason": "already_leased", "holder": "ticket-master@HOST-B"},
+            ["already_leased", "ticket-master@HOST-B", "next step:"],
+        ),
+    ],
+)
+def test_release_409_expired_reacquire_409_drops_cache_warns_reason_no_second_release(
+    tmp_path, lead, monkeypatch, reacquire_body, expected_tokens
+):
+    """B1 (b): 409 expired -> POST /lease returns 409 -> cache deleted, warning names reason + next step, no 2nd release."""
+    claimed = claim(tmp_path, make_ticket(tmp_path))
+    calls = []
+    responses = [
+        (409, _native_denial("expired", server_now="2026-11-29T06:34:45Z")),
+        (409, dict(reacquire_body)),
+    ]
+
+    def fake_transport(method, url, headers, body, timeout):
+        path = "/" + url.split("://", 1)[1].split("/", 1)[1]
+        data = json.loads(body) if body else {}
+        calls.append((method, path, data))
+        return responses.pop(0)
+
+    monkeypatch.setattr(bach_lease, "_urllib_transport", fake_transport)
+
+    warning = bach_lease.release_lease(claimed.name, "return", reason_code="ticket_claim_released")
+    assert warning is not None
+    assert "no longer valid" in warning
+    assert "outcome was not applied" in warning
+    for token in expected_tokens:
+        assert token in warning
+    assert SECRET not in warning
+    assert TID not in _cached(tmp_path)
+    assert [c[1] for c in calls] == [
+        "/api/tasks/4000/lease/release",
+        "/api/tasks/4000/lease",
+    ]
+
+
+def test_release_409_stale_fence_never_reacquires(tmp_path, lead, monkeypatch):
+    """B1 (c): 409 stale_fence -> cache deleted, NO re-acquire call."""
+    claimed = claim(tmp_path, make_ticket(tmp_path))
+    calls = []
+
+    def fake_transport(method, url, headers, body, timeout):
+        path = "/" + url.split("://", 1)[1].split("/", 1)[1]
+        data = json.loads(body) if body else {}
+        calls.append((method, path, data))
+        return 409, _native_denial("stale_fence", server_now="2026-11-29T06:34:45Z")
+
+    monkeypatch.setattr(bach_lease, "_urllib_transport", fake_transport)
+
+    warning = bach_lease.release_lease(claimed.name, "return", reason_code="ticket_claim_released")
+    assert warning and "no longer valid" in warning and "outcome was not applied" in warning
+    assert TID not in _cached(tmp_path)
+    assert [c[1] for c in calls] == ["/api/tasks/4000/lease/release"]
+
+
+def test_release_409_expired_reacquire_200_second_release_500_retains_new_capability(tmp_path, lead, monkeypatch):
+    """If re-acquire succeeds but the follow-up release hits a transient 500, cache holds the new capability."""
+    claimed = claim(tmp_path, make_ticket(tmp_path))
+    responses = [
+        (409, _native_denial("expired", server_now="2026-11-29T06:34:45Z")),
+        (200, {"lease_id": "fresh-lease-500", "fence": 11, "worker_id": "ticket-master@HOST-A"}),
+        (500, {"error": "db busy"}),
+    ]
+
+    def fake_transport(method, url, headers, body, timeout):
+        return responses.pop(0)
+
+    monkeypatch.setattr(bach_lease, "_urllib_transport", fake_transport)
+
+    warning = bach_lease.release_lease(claimed.name, "return", reason_code="ticket_claim_released")
+    assert warning and "not released" in warning
+    cached = _cached(tmp_path)[TID]
+    assert cached["lease_id"] == "fresh-lease-500"
+    assert cached["fence"] == 11
+
+
+@pytest.mark.parametrize(
+    ("body", "expected_reason", "expected_extra"),
+    [
+        ({"granted": False, "reason": "not_claimable", "status": "blocked"}, "not_claimable", "status=blocked"),
+        ({"granted": False, "reason": "unresolved_tool_trace"}, "unresolved_tool_trace", ""),
+        ({"granted": False, "reason": "tool_trace_unavailable"}, "tool_trace_unavailable", ""),
+        ({"granted": False, "reason": "creator_priority"}, "creator_priority", ""),
+    ],
+)
+def test_acquire_409_non_holder_reasons_name_reason_without_unknown_holder(
+    tmp_path, lead, monkeypatch, body, expected_reason, expected_extra
+):
+    """B2: 409 without foreign holder names the exact reason (and status), never 'unknown holder', and never fails open."""
+    cfg = dict(bach_lease.load_config(), fail_open=True)
+    monkeypatch.setattr(bach_lease, "load_config", lambda config=None, _c=cfg: _c)
+    _scripted(monkeypatch, [(200, {"id": 4494}), (409, dict(body))])
+    ticket = make_ticket(tmp_path)
+    before = ticket.read_text(encoding="utf-8")
+
+    with pytest.raises(bach_lease.LeaseConflictError) as err:
+        claim(tmp_path, ticket)
+
+    msg = str(err.value)
+    assert expected_reason in msg
+    if expected_extra:
+        assert expected_extra in msg
+    assert "unknown holder" not in msg
+    assert "another worker" not in msg
+    assert err.value.holder == ""
+    assert err.value.reason == expected_reason
+    # Strictly no fail-open: ticket untouched, no pending_lease cached.
+    assert ticket.is_file() and not (ticket.parent / f"{TID}.HOST-A.txt").exists()
+    assert ticket.read_text(encoding="utf-8") == before
+    assert not (tmp_path / "state" / "leases.json").exists() or TID not in _cached(tmp_path)
+
+
+def test_backfill_leases_reports_non_holder_409_reason_not_unknown_holder(tmp_path, lead, monkeypatch, capsys):
+    """B2 in backfill_leases: non-holder 409 surfaces reason/status instead of 'unknown holder'."""
+    make_ticket(tmp_path, folder="QUEUED", name=f"{TID}.HOST-A.txt")
+    _scripted(
+        monkeypatch,
+        [(200, {"id": 4494}), (409, {"granted": False, "reason": "not_claimable", "status": "blocked"})],
+    )
+    rc = ticket_mover._cli([
+        "--backfill-leases", "--host", "HOST-A", "--tickets-dir", str(tmp_path / "tickets"),
+    ])
+    out = capsys.readouterr().out
+    assert rc == 0
+    assert "not_claimable" in out
+    assert "status=blocked" in out
+    assert "unknown holder" not in out

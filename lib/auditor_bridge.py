@@ -38,9 +38,10 @@ from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any
 
 try:  # package import (``from lib import auditor_bridge``)
-    from . import config_paths, ticket_writer
+    from . import config_paths, session_profile, ticket_writer
 except ImportError:  # direct script/module import from ``lib`` on sys.path
     import config_paths
+    import session_profile
     import ticket_writer
 
 
@@ -73,6 +74,8 @@ DEFAULT_THRESHOLDS_CONFIG_PATH = Path.home() / ".claude" / "hooks" / "token_budg
 # when the thresholds config file is missing/unreadable -- fail-open on the
 # NUMBER, never on the three-valued verdict (see spar_gate()).
 DEFAULT_THRESHOLDS = {"sparmodus_used_pct": 80, "notaus_used_pct": 90}
+# Seven-day window defaults of the budget guard hook (token_budget_guard.DEFAULT_WEEKLY_THRESHOLDS, same keys).
+DEFAULT_WEEKLY_THRESHOLDS = {"sparmodus_used_pct": 80, "notaus_used_pct": 97}
 
 _KNOWN_SPARMODUS_MODES = {"off", "manual-spar", "auto-spar", "notaus"}
 
@@ -101,12 +104,16 @@ def _read_json(path: str | Path | None) -> Any | None:
         return None
 
 
-def _load_thresholds(path: str | Path | None) -> dict[str, float]:
-    merged = dict(DEFAULT_THRESHOLDS)
+def _load_thresholds(path: str | Path | None, window: str = "five_hour") -> dict[str, float]:
+    """Thresholds of the budget guard for one window, resolved like the hook does: `five_hour` (default)
+    reads `thresholds` over DEFAULT_THRESHOLDS; `seven_day` reads `thresholds_seven_day` over
+    DEFAULT_WEEKLY_THRESHOLDS (the weekly window never inherits the five-hour section)."""
+    weekly = window == "seven_day"
+    merged = dict(DEFAULT_WEEKLY_THRESHOLDS if weekly else DEFAULT_THRESHOLDS)
     data = _read_json(path)
-    thresholds = data.get("thresholds") if isinstance(data, dict) else None
+    thresholds = data.get("thresholds_seven_day" if weekly else "thresholds") if isinstance(data, dict) else None
     if isinstance(thresholds, dict):
-        for key in DEFAULT_THRESHOLDS:
+        for key in merged:
             value = thresholds.get(key)
             if isinstance(value, (int, float)) and not isinstance(value, bool):
                 merged[key] = value
@@ -312,10 +319,12 @@ def decide(config: dict[str, Any], *, manual: bool = False) -> dict[str, Any]:
     gate_enabled = bridge_cfg.get("spar_gate", True)
 
     if not manual and not bridge_cfg.get("enabled", False):
+        origin = ("the session profile does not enable audit (audit.enabled with a runtime clearance)"
+                  if bridge_cfg.get("enabled_source") == "session_profile"
+                  else "auditor_bridge.enabled is false (conservative default)")
         return {
             "action": "disabled",
-            "reason": "auditor_bridge.enabled is false (conservative default); "
-                      f"the codeword {bridge_cfg.get('codeword')!r} spawns manually",
+            "reason": f"{origin}; the codeword {bridge_cfg.get('codeword')!r} spawns manually",
             "detection": detection,
             "spar_gate": gate,
         }
@@ -940,11 +949,30 @@ def _resolve_system_auditor_config():
         return None
 
 
+def _bridge_config(tm_config: dict[str, Any]) -> dict[str, Any]:
+    """The bridge config with ONE source for `enabled`.
+
+    A configured session profile decides (effective `audit.enabled`, i.e. the wish AND the runtime clearance);
+    an unreadable/invalid profile is fail-closed disabled. Without any profile the historical
+    `auditor_bridge.enabled` of the config applies. Boot step (c6, `--check`) and the report (c8) both
+    come through here, so they cannot disagree.
+    """
+    bridge = dict(tm_config.get("auditor_bridge") or {})
+    try:
+        effective = session_profile.effective_settings(tm_config)
+    except ValueError:
+        return {**bridge, "enabled": False, "enabled_source": "session_profile"}
+    if effective["configured"]:
+        return {**bridge, "enabled": bool(effective["settings"]["audit"]["enabled"]),
+                "enabled_source": "session_profile"}
+    return {**bridge, "enabled_source": "config"}
+
+
 def _build_decide_config(tm_config: dict[str, Any]) -> dict[str, Any]:
     sa_config = _resolve_system_auditor_config()
     reports_dir = tm_config.get("reports_dir") or (getattr(sa_config, "reports_dir", "") or None)
     return {
-        "auditor_bridge": tm_config.get("auditor_bridge") or {},
+        "auditor_bridge": _bridge_config(tm_config),
         "reports_dir": reports_dir,
         "sparmodus_state_path": tm_config.get("sparmodus_state_path") or str(DEFAULT_SPARMODUS_STATE_PATH),
         "token_budget_path": tm_config.get("token_budget_path") or str(DEFAULT_TOKEN_BUDGET_PATH),

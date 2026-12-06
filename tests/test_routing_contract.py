@@ -8,6 +8,7 @@ import logging
 import sys
 import types
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 
@@ -18,6 +19,7 @@ if str(LIB) not in sys.path:
 import routing_contract as rc  # noqa: E402
 import ticket_audit  # noqa: E402
 import ticket_mover  # noqa: E402
+import ticket_note  # noqa: E402
 import ticket_writer  # noqa: E402
 from queue_helpers import verified_queue  # noqa: E402
 
@@ -825,7 +827,11 @@ def test_move_ticket_with_expected_hash_proceeds_when_unchanged(tmp_path):
     source.write_text("STATUS:        ACTIONABLE\n", encoding="utf-8")
     _, digest = rc.read_for_update(source)
     target = ticket_mover.move_ticket(source, tmp_path / "SOLVED", expected_hash=digest)
-    assert target.read_text(encoding="utf-8") == "STATUS:        ACTIONABLE\n"
+    # expected_hash is only a precondition on the SOURCE (checked before the move);
+    # nobody holds a hash of the target. The move now pulls STATUS forward
+    # (T-20261129-829897821), so the byte-identity assertion became the new contract.
+    assert target.read_text(encoding="utf-8").startswith("STATUS:        SOLVED (seit ")
+    assert "ACTIONABLE" not in target.read_text(encoding="utf-8")
     assert not source.exists()
 
 
@@ -1013,6 +1019,65 @@ def test_claim_contract_current_host_claims_v2_after_verification(tmp_path, monk
     assert not path.exists()
 
 
+def test_unbound_any_host_contract_uses_v2_claim_and_receipt(tmp_path, monkeypatch):
+    monkeypatch.setattr(ticket_mover.socket, "gethostname", lambda: "HOST-B")
+    monkeypatch.setenv("COMPUTERNAME", "HOST-B")
+    _make_workstation_self_slot(tmp_path)
+    path = make_contract(tmp_path, target_kind="any", targets=[], ticket_kind="normal")
+    actionable = tmp_path / "ACTIONABLE"
+    actionable.mkdir(exist_ok=True)
+    path = path.rename(actionable / path.name)
+    assert not rc.parse_ticket_name(path.name).is_v2
+
+    with pytest.raises(ticket_mover.HostIdentityError, match="must use claim_contract"):
+        ticket_mover.claim_current_host(path, claim_host="HOST-B", sync_root=tmp_path)
+    claimed = ticket_mover.claim_contract_current_host(
+        path, claim_host="HOST-B", sync_root=tmp_path, actor="worker@HOST-B",
+    )
+    assert claimed.name.endswith(".claim-HOST-B.txt")
+    assert rc.load_contract(claimed).ledger[0]["status"] == "claimed"
+    rc.record_receipt(claimed, host="HOST-B", receipt=receipt("HOST-B", "sig-any-host"))
+    solved = rc.complete_contract(claimed, host="HOST-B", solved_dir=tmp_path / "SOLVED")
+    assert solved.name == path.name
+    assert rc.contract_errors(solved) == []
+    assert rc.load_contract(solved).ledger[0]["status"] == "done"
+
+
+def test_claim_contract_cli_reports_file_claim_when_fallback_note_replace_fails(
+        tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(ticket_mover.socket, "gethostname", lambda: "HOST-B")
+    monkeypatch.setattr(ticket_mover.bach_lease, "claim_lease_status",
+                        lambda *args, **kwargs: (False, "HTTP 401"))
+    _make_workstation_self_slot(tmp_path)
+    path = _actionable_v2_ticket(tmp_path)
+    ticket_note.update_ticket_note(path, status="ACTIONABLE")
+    claimed = path.with_name(f"{path.stem}.claim-HOST-B.txt")
+    note_os = Mock(wraps=ticket_note.os)
+    note_os.replace.side_effect = PermissionError(13, "Access is denied", None, 5)
+    monkeypatch.setattr(ticket_note, "os", note_os)
+
+    try:
+        result = ticket_mover._cli([
+            "--claim-contract-current-host", str(path), "--host", "HOST-B",
+            "--sync-root", str(tmp_path), "--agent", "ws-actionable@HOST-B",
+        ])
+    finally:
+        assert list(path.parent.iterdir()) == [claimed]
+        view = rc.load_contract(claimed)
+        assert view.fields["CLAIMED_BY_HOST"] == "HOST-B"
+        assert json.loads(view.fields["SYSTEM_LEDGER"])[0]["status"] == "claimed"
+        assert not rc.contract_errors(claimed)
+        content = claimed.read_text(encoding="utf-8")
+        assert "STATUS:        ACTIONABLE" in content
+        assert "Claim ohne Lease" not in content
+
+    output = capsys.readouterr()
+    assert result == 0
+    assert output.out == f"CLAIMED: {claimed}\n"
+    assert "Fallback VERLAUF note was not written" in output.err
+    note_os.replace.assert_called_once()
+
+
 def test_claim_contract_current_host_dry_run_leaves_ticket_unclaimed(tmp_path, monkeypatch):
     monkeypatch.setattr(ticket_mover.socket, "gethostname", lambda: "HOST-B")
     monkeypatch.setenv("COMPUTERNAME", "HOST-B")
@@ -1146,3 +1211,118 @@ def test_claim_contract_cli_cannot_be_combined_with_another_operation(tmp_path, 
     assert excinfo.value.code == 2
     assert path.exists()
     assert not list(path.parent.glob("*.claim-*"))
+
+
+def test_release_refused_rename_leaves_claimed_file_byte_identical(tmp_path):
+    """T-20261129-362471682: fields used to be released BEFORE the rename was known to work."""
+    path = make_contract(tmp_path, via="claude")
+    claimed = rc.claim_contract(path, host="HOST-A", actor="worker", runner="claude", resolver=resolver)
+    before = claimed.read_bytes()
+    (claimed.parent / claimed.name.replace(".claim-HOST-A", "")).write_text("occupant", encoding="utf-8")  # unclaimed name is taken
+    for _ in range(2):  # a retry must hit the same refusal, not "only the current claimed host may release"
+        with pytest.raises(ticket_mover.TicketCollisionError):
+            rc.release_contract(claimed, host="HOST-A")
+        assert claimed.read_bytes() == before
+    assert sorted(p.name for p in tmp_path.glob(".*.tmp")) == []
+
+
+def test_complete_refused_move_leaves_claimed_file_byte_identical(tmp_path):
+    path = make_contract(tmp_path, target_kind="exact", target="HOST-A", targets=None)
+    claimed = rc.claim_contract(path, host="HOST-A", actor="worker")
+    rc.record_receipt(claimed, host="HOST-A", receipt=receipt("HOST-A", "sig-a"))
+    before = claimed.read_bytes()
+    solved_dir = tmp_path / "SOLVED"
+    solved_dir.mkdir()
+    (solved_dir / claimed.name.replace(".claim-HOST-A", "")).write_text("occupant", encoding="utf-8")
+    with pytest.raises(ticket_mover.TicketCollisionError):
+        rc.complete_contract(claimed, host="HOST-A", solved_dir=solved_dir)
+    assert claimed.read_bytes() == before
+
+
+def test_move_failing_after_preflight_restores_original_bytes(tmp_path, monkeypatch):
+    path = make_contract(tmp_path, via="claude")
+    claimed = rc.claim_contract(path, host="HOST-A", actor="worker", runner="claude", resolver=resolver)
+    before = claimed.read_bytes()
+    real_move = ticket_mover.move_ticket
+
+    def racing_move(*args, dry_run=False, **kwargs):
+        if dry_run:
+            return real_move(*args, dry_run=True, **kwargs)
+        raise ticket_mover.TicketCollisionError("lost the race")
+
+    monkeypatch.setattr(ticket_mover, "move_ticket", racing_move)
+    with pytest.raises(ticket_mover.TicketCollisionError):
+        rc.release_contract(claimed, host="HOST-A")
+    assert claimed.read_bytes() == before
+
+def test_rollback_never_overwrites_a_foreign_writers_change(tmp_path, monkeypatch):
+    """move_ticket aborts with "source changed during move" when someone else edited the source."""
+    path = make_contract(tmp_path, via="claude")
+    claimed = rc.claim_contract(path, host="HOST-A", actor="worker", runner="claude", resolver=resolver)
+    real_move = ticket_mover.move_ticket
+    foreign = b"foreign writer was here"
+
+    def foreign_edit_move(*args, dry_run=False, **kwargs):
+        if dry_run:
+            return real_move(*args, dry_run=True, **kwargs)
+        Path(args[0]).write_bytes(foreign)
+        raise RuntimeError("source changed during move, aborting without deleting it")
+
+    monkeypatch.setattr(ticket_mover, "move_ticket", foreign_edit_move)
+    with pytest.raises(RuntimeError, match="source changed"):
+        rc.release_contract(claimed, host="HOST-A")
+    assert claimed.read_bytes() == foreign
+
+
+def test_rollback_keeps_source_equal_to_target_when_only_the_unlink_failed(tmp_path, monkeypatch):
+    path = make_contract(tmp_path, via="claude")
+    claimed = rc.claim_contract(path, host="HOST-A", actor="worker", runner="claude", resolver=resolver)
+    real_move = ticket_mover.move_ticket
+
+    def copy_then_unlink_fails(*args, dry_run=False, **kwargs):
+        planned = real_move(*args, dry_run=True, **kwargs)
+        if dry_run:
+            return planned
+        planned.write_bytes(Path(args[0]).read_bytes())  # copy done and verified ...
+        raise PermissionError("source.unlink() refused by a cloud lock")  # ... delete refused
+
+    monkeypatch.setattr(ticket_mover, "move_ticket", copy_then_unlink_fails)
+    with pytest.raises(PermissionError):
+        rc.release_contract(claimed, host="HOST-A")
+    target = claimed.parent / claimed.name.replace(".claim-HOST-A", "")
+    assert claimed.read_bytes() == target.read_bytes()  # not a duplicate with a contradicting claim
+
+
+def test_preflight_runs_before_any_write(tmp_path, monkeypatch):
+    path = make_contract(tmp_path, via="claude")
+    claimed = rc.claim_contract(path, host="HOST-A", actor="worker", runner="claude", resolver=resolver)
+    (claimed.parent / claimed.name.replace(".claim-HOST-A", "")).write_text("occupant", encoding="utf-8")
+
+    def no_write(*_args, **_kwargs):
+        raise AssertionError("ticket written although the rename was refused")
+
+    monkeypatch.setattr(rc, "_atomic_write_bytes", no_write)
+    with pytest.raises(ticket_mover.TicketCollisionError):
+        rc.release_contract(claimed, host="HOST-A")
+
+
+def test_claim_with_refused_second_rename_writes_nothing(tmp_path):
+    """Expired binding: the claim drops .via in a second rename; a taken final name must refuse up front."""
+    path = make_contract(tmp_path, via="claude", binding_ttl=1)
+    before = path.read_bytes()
+    final = path.name.replace(".via-claude", "").replace(".txt", ".claim-HOST-A.txt")
+    (path.parent / final).write_text("occupant", encoding="utf-8")
+    with pytest.raises(ticket_mover.TicketCollisionError):
+        rc.claim_contract(path, host="HOST-A", actor="late", runner="claude",
+                          resolver=resolver, now="2026-08-24T00:00:00Z")
+    assert path.read_bytes() == before
+    assert sorted(p.name for p in path.parent.glob("*claim-HOST-A*")) == [final]
+
+
+def test_claim_of_expired_binding_without_via_needs_no_second_rename(tmp_path):
+    path = make_contract(tmp_path, via="claude", binding_ttl=1)
+    normalized = rc.normalize_expired_binding(path, now="2026-08-24T00:00:00Z")
+    claimed = rc.claim_contract(normalized, host="HOST-A", actor="late",
+                                now="2026-08-24T00:00:00Z")
+    assert claimed.name.endswith(".claim-HOST-A.txt") and ".via-" not in claimed.name
+    assert rc.load_contract(claimed).fields["CLAIMED_BY_HOST"] == "HOST-A"

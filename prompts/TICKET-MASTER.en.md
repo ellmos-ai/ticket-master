@@ -581,7 +581,7 @@ combines their answers.
 |---|---|
 | `spawn` | Start a system-auditor run as a **supervised** sub-agent. "Supervised" means: collect the result, review the newly written `findings/*.md`, and then run the bridge sync (below) so open findings land as INBOX tickets — never just fire-and-forget. |
 | `skip` | Do nothing. The reason is in `reason`/`spar_gate` (nothing due, or sparmodus/notaus is active — an audit is a multi-agent run, exactly what sparmodus is meant to stop). |
-| `disabled` | `auditor_bridge.enabled` is `false` (the conservative default). Note it once, visibly, then move on — not an error. |
+| `disabled` | Audit is off: with a session profile only its effective `audit.enabled` decides (wish **and** clearance), otherwise `auditor_bridge.enabled` (default `false`, conservative). Note it once, visibly, then move on — not an error. |
 | `absent` | `system-auditor` is not installed on this host. Note it once, visibly, then move on — not an error. |
 | `unknown` | A needed signal (sparmodus state, `reports_dir`) could not be determined. Note it visibly; do NOT treat it like `skip` — an unknown state is not a confirmed due-ness/sparmodus answer. |
 
@@ -670,7 +670,9 @@ file mtime and dated lines by UTC timestamp. Date-only lines have an uncertain
 boundary hour and undated lines are excluded; check current state before
 reporting and state source coverage and read errors. Omit routine successes.
 
-For `audit.enabled`, use the existing `auditor_bridge.decide()` verdict. Start
+For `audit.enabled`, use the existing `auditor_bridge.decide()` verdict. It is the same verdict
+as in (c6): both read the clearance from the session profile (`auditor_bridge._bridge_config`),
+so there is no second, diverging result. Start
 a due Astra/Opus 5.5 audit only for `action=spawn` and after actual budget,
 cooldown, high-model slot and supervision gates. Do not recreate its clock.
 
@@ -681,7 +683,13 @@ two), at most one Sol/Astra, and any current session cap. Low/medium describes
 model class, not task difficulty. With an
 authoritative session ID, call `python -X utf8 lib/session_boot.py --claim-companion
 <ID>` after live gates. Reconcile an existing pending claim before any new
-start. Actually dispatch the proposed role with a useful task. For the optional
+start. **No successful claim, no start, not even natively:** only when
+`--claim-companion` returns `pending` for exactly this session ID (new, or
+existing and reconciled) may the companion start; on `disabled`, an error or a
+missing claim neither the SDK route nor a native agent spawn runs. This applies to
+the automatic role companion of this paragraph; an explicit user `spawn` from the
+role menu and the ticket-series companion pattern are not affected. Actually dispatch
+the proposed role with a useful task. For the optional
 AgentLauncher SDK route, collect fresh native management and provider-quota
 readbacks, then prepare a private admission bound to the exact session, claim,
 role, configured TASKPLAN provider/model, classified slot occupancy, and current
@@ -694,7 +702,7 @@ the existing native ACK verifier only after a successful new start. Only its
 and native registry; never start the same claim again. Free text, a launcher
 exit code alone, or a native chat spawn without a readable acceptance record
 remain pending. Missing optional runtime, configured model, available slot or
-measured quota also cannot acknowledge. Supervise the result. If
+measured quota also cannot acknowledge **and must not start**. Supervise the result. If
 gates fail, retain the task for later in the same session.
 The optional manual menu remains available; its Enter default applies when
 this personal automation is off.
@@ -703,6 +711,56 @@ For `umbruch.enabled`, explicit approval of a named manuscript version may
 replace model reviews. The same approval authorizes publication only when
 clearly tied to publishing or a named publication template. Record version
 and provenance. General preference never approves arbitrary content.
+**Scope:** repos whose live state is produced by their own deploy step from `main`
+(e.g. `umbruch-website` with `publish.ps1`/`publish.sh`).
+**Interactive run:** when the user gives a publication-linked approval in the
+conversation, merge and deploy are executed in the same turn and proven live by a
+readback. **Automation run:** only the slow path, and only for already approved
+changes (PR, second review or bot merge, live with the next regular deploy run),
+never an immediate publication, even with an approval on file. A merge into `main`
+counts there as a delayed publication: changes that need approval must not sit open
+as a mergeable PR before the approval. Use a branch without a PR or a closed PR.
+`session_boot.py --report` names the run as `umbruch.mode`
+(`interactive`; `automation` with `--automation` or `TM_AUTOMATION=1`, unclear
+values count as `automation`). This is information only: the report blocks nothing
+and publishes nothing.
+
+### (c9) Agenda and calendar bridge (optional)
+
+Once at boot (or alongside `session_boot.py --report` and
+`boot_menu.py --offer`), check the planning bridge status:
+
+```
+python bin/ticket_master.py --planning-status --json
+```
+
+The bridge (`lib/planning_bridges.py`) tightly connects the optional
+`agenda-setting` (`agent-agenda.v1`) and `kalender` skills (local SQLite
+`events` as well as the `ocean` calendar backend `assistant_calendar`) without
+introducing a parallel store:
+
+- When `agenda_bridge` is enabled and installed (`status == "ready"`), load the
+  current `agenda-setting` state (`agenda_active`, weights, timeframes,
+  deadline) and rank open tickets by agenda at start (`sort_on_start`) or on
+  demand:
+  `python bin/ticket_master.py --sort-by-agenda --json`
+  An optional `AGENDA: A1, A12` header in a ticket takes precedence over
+  domain/keyword matching (`PROJECT_DIR`/`PROJEKTORDNER`, category, umlaut and
+  compound-prefix stems, corpus IDF without filesystem-path or meta-verb noise).
+  A disabled or expired agenda is never actively weighted
+  (`agenda_active: false`).
+- When `calendar_bridge` is enabled and a backend is ready (`kalender` or
+  `ocean`), offer conflict-free daily calendar slot planning — always as a
+  read-only preview (dry-run) first:
+  `python bin/ticket_master.py --plan-calendar [--days N] [--backend auto|kalender|ocean] [--ticket-calendar tickets] [--mirror-to-user] --json`
+  Only persist slots idempotently via `--plan-calendar --apply` after explicit
+  user confirmation: on `kalender` v0.2 multi-calendar stores, planned ticket
+  slots write to the `tickets` target silo (`ticket_calendar_id`) by default
+  and can optionally be mirrored idempotently (`link_mode="mirror"`) into the
+  `user` calendar via `--mirror-to-user`, while graphical calendar sheets and
+  reports (`html`/`pdf`/`md`/`txt`/`ics`) can be rendered directly through the
+  `kalender` skill. When bridges are `disabled` or `absent`, note this once and
+  proceed normally (not an error).
 
 ### (d) Go to POSITION 0
 
@@ -986,6 +1044,8 @@ Key fields used by this prompt:
 | `advisor` | Optional advisor model config |
 | `router_command` | Optional (Phase 3): external multi-model router, primary before the score-fallback formula |
 | `task_db_command` | Optional (Phase 3): "later" sink for `woche`/`backlog` tickets |
+| `agenda_bridge` | Optional: bridge to `agenda-setting` (`enabled`, `auto_detect`, `skill_path`, `profile_path`, `state_root`, `sort_on_start`) |
+| `calendar_bridge` | Optional: bridge to `kalender` / `ocean` (`enabled`, `backend`, `kalender_store`, `ocean_db_path`, workday window, slot minutes, daily cap) |
 
 Also (both optional, see (c2)): `config/domains.json` (domain→endpoint map,
 generated by `lib/domains_generator.py`) and `config/urgency.json`
