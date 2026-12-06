@@ -12,7 +12,7 @@
 If you discover a security vulnerability, please **do not** open a public GitHub
 issue. Instead, report it privately:
 
-1. Open a [GitHub Security Advisory](https://github.com/ellmos-ai/ticket-master/security/advisories/new)
+1. Open a [GitHub Security Advisory](https://github.com/open201miles/ticket-master/security/advisories/new)
    in this repository, or
 2. Send a brief description to the maintainer via the contact on
    [github.com/lukisch](https://github.com/lukisch).
@@ -69,7 +69,7 @@ You can expect:
 
 Wenn Sie eine Sicherheitslücke entdecken, eröffnen Sie bitte **kein** öffentliches GitHub-Issue. Melden Sie diese stattdessen vertraulich:
 
-1. Über einen privaten [GitHub Security Advisory](https://github.com/ellmos-ai/ticket-master/security/advisories/new) in diesem Repository, oder
+1. Über einen privaten [GitHub Security Advisory](https://github.com/open201miles/ticket-master/security/advisories/new) in diesem Repository, oder
 2. Über die Kontaktmöglichkeiten des Maintainers auf [github.com/lukisch](https://github.com/lukisch).
 
 Bitte fügen Sie der Meldung Folgendes bei:

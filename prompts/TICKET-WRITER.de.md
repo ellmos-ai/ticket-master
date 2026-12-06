@@ -1,7 +1,7 @@
 > # ⚠️ ABGELÖST — diese Rolle lebt jetzt als eigenes Modul
 >
 > **Seit 2026-08-15 ist SIG-TU/TICKET-WRITER ausgekapselt nach
-> [`ellmos-ai/system-auditor`](https://github.com/ellmos-ai/system-auditor).**
+> [`open201miles/system-auditor`](https://github.com/open201miles/system-auditor).**
 > Maßgeblich ist dort `prompts/AUDITOR.de.md`; dieser Text bleibt nur als Beleg der
 > Herkunft liegen und wird nicht mehr gepflegt.
 >

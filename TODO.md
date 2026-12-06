@@ -202,7 +202,7 @@
 
 ## Offen — Architektur-Vorbehalt SIG-TU (2026-07-31)
 
-- [x] **ERLEDIGT 2026-08-15 — Verlegung vollzogen nach `ellmos-ai/system-auditor`.**
+- [x] **ERLEDIGT 2026-08-15 — Verlegung vollzogen nach `open201miles/system-auditor`.**
       Gewählt wurde die dritte der damals genannten Optionen (eigenständiges
       Integrity-Modul). Die Rolle ist dort als `prompts/AUDITOR.de.md` kanonisch;
       ticket-master ist nur noch Konsument über eine Maßnahmen-Senke und behält die
@@ -221,7 +221,7 @@
 ## Offen — SIG-TU-Rollentest 2026-08-01 (5 Reibungspunkte) — Rolle inzwischen ausgekapselt
 
 > **2026-08-16:** Die geprüfte Rolle lebt seit 2026-08-15 als eigenes Modul in
-> [`ellmos-ai/system-auditor`](https://github.com/ellmos-ai/system-auditor) (siehe
+> [`open201miles/system-auditor`](https://github.com/open201miles/system-auditor) (siehe
 > Abschnitt „Architektur-Vorbehalt SIG-TU" oben). Diese Sektion bleibt als
 > Herkunftsbeleg stehen; verbleibende offene Punkte sind nicht mehr Sache von
 > ticket-master.
@@ -256,7 +256,7 @@
       faktisch zu einem zweiten, unkontrollierten Sweep wird. Im Testlauf
       brauchte die Auflösung von zwei Anfangsverdachten mehrere Leseschritte
       in `.AI/.MODULES/.CONTROL/controlroom/` (außerhalb des Zielbereichs
-      `_control-center/`). `ellmos-ai/system-auditor` (`prompts/AUDITOR.en.md`,
+      `_control-center/`). `open201miles/system-auditor` (`prompts/AUDITOR.en.md`,
       Abschnitt „Resolve rule sources") führt für Beleg B/C jetzt eine
       dritte Auflösungsstufe „convention — a bounded name list, bounded
       depth, only inside the domain" statt eines freien Verzeichnis-Crawls;

@@ -13,7 +13,7 @@ appropriate. Cross-platform (Windows/macOS/Linux), with a graceful fallback chai
 Cloud-ready: works across multiple machines sharing a cloud-synced folder via
 filename-based claim convention (atomic NTFS rename, no lock files).
 
-Canonical repository: https://github.com/ellmos-ai/ticket-master
+Canonical repository: https://github.com/open201miles/ticket-master
 
 ## Release and verification status
 
@@ -33,7 +33,7 @@ Canonical repository: https://github.com/ellmos-ai/ticket-master
   (liability limited to intent and gross negligence).
 - Committed security response SLA: 48-hour initial response, 5 business days triage.
 - Optional `system-auditor` bridge (`lib/auditor_bridge.py`): opt-in
-  spawn/skip decision for the sibling `ellmos-ai/system-auditor` module,
+  spawn/skip decision for the sibling `open201miles/system-auditor` module,
   gated by a three-valued sparmodus read and never recomputing
   system-auditor's own window/rotation logic. See prompts step (c6).
 - Informal intake (`lib/ticket_writer.py --from-file`, Entscheid 3A): a file
@@ -78,7 +78,7 @@ Canonical repository: https://github.com/ellmos-ai/ticket-master
   `lib/ticket_writer.py` (or the shared `--intake` CLI), never by copying the
   template or incrementing a number manually.
 - 2026-08-16: the TICKET-WRITER (SIG-TU) role moved out to
-  `ellmos-ai/system-auditor`; `prompts/TICKET-WRITER.*.md` remain in this
+  `open201miles/system-auditor`; `prompts/TICKET-WRITER.*.md` remain in this
   repository only as a record of origin.
 
 ## Useful Entry Points
@@ -107,10 +107,10 @@ Canonical repository: https://github.com/ellmos-ai/ticket-master
 - `tickets/_logs/INTAKE-TRIAGE-LOG.txt`: DEPRECATED shared intake log (pre-1.5.0); the audit trail lives per ticket.
 - `bin/ticket-master.sh` / `bin/ticket-master.bat` / `bin/ticket-master.ps1`:
   cross-platform starters.
-- [COMA](https://github.com/ellmos-ai/coma): Optional build-time generator for
+- [COMA](https://github.com/open201miles/coma): Optional build-time generator for
   provider-neutral role starters; not a runtime dependency. Command:
   `python -m coma starters generate --manifest ellmos-module.v2.json --output-dir .`.
-- [agent-ops-stack](https://github.com/ellmos-ai/agent-ops-stack): Fetches this repository from its manifest and reports the declared `ticket-routing` role; follow this project's instructions for setup.
+- [agent-ops-stack](https://github.com/open201miles/agent-ops-stack): Fetches this repository from its manifest and reports the declared `ticket-routing` role; follow this project's instructions for setup.
 - `bin/ticket_master.py`: shared prompt resolver plus auditable `--list` and
   exclusive unclaimed-`INBOX` `--intake` CLI modes; `QUEUED` begins only after
   an actual provider/agent handover.
@@ -153,7 +153,7 @@ multi-provider LLM task router
 
 ## Discovery Notes
 
-- The canonical searchable repo string is `ellmos-ai/ticket-master`.
+- The canonical searchable repo string is `open201miles/ticket-master`.
 - Strong external-name collisions: Ticketmaster event APIs, concert-ticket bots,
   customer-support ticket systems, help-desk SaaS, resale marketplaces, and older
   Ruby/API projects named `ticketmaster`.
